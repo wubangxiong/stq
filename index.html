@@ -1,0 +1,4754 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>短线量化引擎 · SHORT-TERM QUANT ENGINE</title>
+<script src="echarts.min.js"></script>
+<style>
+/* ===== 主题变量：沿用「雨夜赛博 NEON RAIN」 ===== */
+:root{
+  --bg:#050814;
+  --panel:rgba(13,20,42,.62);
+  --cyan:#00e5ff;
+  --pink:#ff2fd6;
+  --blue:#4a7bff;
+  --purple:#8a2bff;
+  --green:#00ff9d;
+  --red:#ff3366;
+  --gold:#ffd60a;
+  --text:#e8f0ff;
+  --text2:#9db4e0;
+  --dim:#5a6c96;
+  --border:rgba(0,229,255,.16);
+  --cyan-rgb:0,229,255;
+  --pink-rgb:255,47,214;
+  --blue-rgb:74,123,255;
+  --purple-rgb:138,43,255;
+  --green-rgb:0,255,157;
+  --red-rgb:255,51,102;
+  --gold-rgb:255,214,10;
+  --text2-rgb:157,180,224;
+  --bg-rgb:5,8,20;
+  --deepA:#0e1834;
+  --deepB:#0a1022;
+  --btnTxt:#021018;
+  --fontH:'Orbitron','Microsoft YaHei',sans-serif;
+  --fontB:'Rajdhani','Microsoft YaHei',sans-serif;
+}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%}
+body{
+  background:var(--bg);
+  color:var(--text);
+  font-family:var(--fontB),'Microsoft YaHei',sans-serif;
+  overflow:hidden;
+  -webkit-font-smoothing:antialiased;
+}
+button,input,select{font-family:inherit;color:inherit;outline:none}
+button{cursor:pointer;border:none;background:none}
+ul,ol{list-style:none}
+a{color:var(--cyan);text-decoration:none}
+
+/* ===== 三层背景 ===== */
+canvas#rain{position:fixed;inset:0;z-index:0;pointer-events:none}
+canvas#gridGlow{position:fixed;inset:0;z-index:0;pointer-events:none;opacity:.4}
+body::before{
+  content:'';
+  position:fixed;inset:0;z-index:0;pointer-events:none;
+  background:
+    radial-gradient(ellipse 60% 50% at 12% 8%,rgba(var(--cyan-rgb),.09),transparent 60%),
+    radial-gradient(ellipse 55% 45% at 88% 92%,rgba(var(--pink-rgb),.08),transparent 62%),
+    radial-gradient(ellipse 70% 40% at 50% 110%,rgba(var(--purple-rgb),.07),transparent 70%);
+}
+
+/* ===== 扫描线 ===== */
+.scanline{
+  position:fixed;left:0;width:100%;height:2px;z-index:999;pointer-events:none;
+  background:linear-gradient(90deg,transparent,rgba(var(--cyan-rgb),.28),transparent);
+  animation:scan 4.5s linear infinite;
+}
+@keyframes scan{0%{top:-2px}100%{top:100%}}
+
+/* ===== 加载页 ===== */
+#loading{
+  position:fixed;inset:0;z-index:900;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;
+  background:radial-gradient(ellipse at 50% 40%,#0a1230,#03050d 70%);
+  transition:opacity .5s ease,visibility .5s ease;
+}
+#loading.hide{opacity:0;visibility:hidden}
+.load-logo{
+  width:64px;height:64px;border-radius:16px;position:relative;
+  border:1px solid rgba(var(--cyan-rgb),.4);
+  background:linear-gradient(135deg,rgba(var(--cyan-rgb),.18),rgba(var(--pink-rgb),.12));
+  box-shadow:0 0 26px rgba(var(--cyan-rgb),.3),inset 0 0 20px rgba(var(--pink-rgb),.12);
+  animation:logoSpin 3.2s ease-in-out infinite;
+}
+.load-logo::after{
+  content:'Δ';position:absolute;inset:0;
+  display:flex;align-items:center;justify-content:center;
+  font-family:var(--fontH);font-size:26px;font-weight:900;
+  color:var(--cyan);text-shadow:0 0 14px var(--cyan);
+}
+@keyframes logoSpin{0%,100%{transform:rotate(0) scale(1)}50%{transform:rotate(180deg) scale(1.08)}}
+.load-title{
+  font-family:var(--fontH);font-size:19px;font-weight:900;letter-spacing:6px;
+  background:linear-gradient(90deg,var(--cyan),var(--pink));
+  -webkit-background-clip:text;-webkit-text-fill-color:transparent;
+}
+.load-bar{width:230px;height:3px;border-radius:3px;background:rgba(255,255,255,.08);overflow:hidden}
+.load-fill{
+  width:0;height:100%;border-radius:3px;
+  background:linear-gradient(90deg,var(--cyan),var(--pink));
+  box-shadow:0 0 10px rgba(var(--cyan-rgb),.8);
+  transition:width .3s ease;
+}
+.load-status{font-family:var(--fontH);font-size:10px;letter-spacing:2px;color:var(--text2)}
+
+/* ===== 主容器：纵向三段式（左/中/右三列 → 上/中/下三段），整屏一页 ===== */
+#app{
+  position:relative;z-index:5;
+  display:none;
+  width:100%;height:100%;max-width:100%;
+  padding:10px;gap:10px;
+  overflow:hidden;
+}
+#app.on{display:flex;flex-direction:column;align-items:stretch}
+
+/* ===== 顶栏 ===== */
+header{
+  grid-area:hd;flex:none;height:44px;
+  display:flex;align-items:center;gap:14px;padding:0 16px;
+  background:var(--panel);
+  border:1px solid var(--border);border-radius:12px;
+  backdrop-filter:blur(12px);
+  position:sticky;top:0;z-index:20;overflow:hidden;
+}
+header::after{
+  content:'';position:absolute;top:0;left:-40%;width:35%;height:1px;
+  background:linear-gradient(90deg,transparent,var(--cyan),transparent);
+  animation:sweep 3.2s ease-in-out infinite;
+}
+@keyframes sweep{0%{left:-40%}60%,100%{left:110%}}
+.brand{
+  font-family:var(--fontH);font-size:15px;font-weight:900;letter-spacing:3px;
+  background:linear-gradient(90deg,var(--cyan),var(--pink));
+  -webkit-background-clip:text;-webkit-text-fill-color:transparent;
+  white-space:nowrap;
+}
+.brand small{
+  font-size:9px;letter-spacing:2px;margin-left:6px;
+  color:var(--dim);-webkit-text-fill-color:var(--dim);
+}
+.live-badge{
+  display:inline-flex;align-items:center;gap:6px;
+  font-size:10px;font-family:var(--fontH);color:var(--green);
+  background:rgba(var(--green-rgb),.08);
+  border:1px solid rgba(var(--green-rgb),.3);
+  padding:3px 10px;border-radius:20px;
+  white-space:nowrap;
+}
+.live-badge i{
+  width:6px;height:6px;border-radius:50%;background:var(--green);
+  box-shadow:0 0 8px var(--green);
+  animation:dp 1s infinite;
+}
+@keyframes dp{0%,100%{opacity:1}50%{opacity:.2}}
+.hd-spacer{flex:1}
+.hd-meta{
+  font-family:var(--fontH);font-size:10px;letter-spacing:1px;color:var(--dim);
+  white-space:nowrap;
+}
+.hd-meta b{color:var(--cyan);font-weight:700}
+
+/* ===== 面板 ===== */
+.panel{
+  background:var(--panel);
+  border:1px solid var(--border);border-radius:12px;
+  backdrop-filter:blur(14px);
+  position:relative;overflow:hidden;
+  display:flex;flex-direction:column;
+  min-height:0;
+}
+.panel::before{
+  content:'';position:absolute;top:0;left:0;right:0;height:2px;
+  background:linear-gradient(90deg,var(--cyan),transparent 40%);
+  opacity:.7;
+}
+.panel::after{
+  content:'';position:absolute;right:0;bottom:0;width:14px;height:14px;
+  border-right:1px solid rgba(var(--cyan-rgb),.35);
+  border-bottom:1px solid rgba(var(--cyan-rgb),.35);
+  border-bottom-right-radius:12px;
+  pointer-events:none;
+}
+.ph{
+  height:32px;flex:none;
+  display:flex;align-items:center;gap:8px;padding:0 14px;
+  font-family:var(--fontH);font-size:10px;letter-spacing:2px;
+  color:var(--text2);
+  border-bottom:1px solid rgba(255,255,255,.05);
+}
+.ph .dot{
+  width:6px;height:6px;border-radius:50%;background:var(--cyan);
+  box-shadow:0 0 8px var(--cyan);
+  animation:dp 1.2s infinite;
+}
+.ph .dot.pink{background:var(--pink);box-shadow:0 0 8px var(--pink)}
+.ph .dot.gold{background:var(--gold);box-shadow:0 0 8px var(--gold)}
+.ph .dot.green{background:var(--green);box-shadow:0 0 8px var(--green)}
+.ph .tag{margin-left:auto;font-size:9px;color:var(--dim);letter-spacing:1px;font-family:var(--fontB)}
+.ph .ph-btn{
+  margin-left:auto;flex:none;
+  font-family:var(--fontH);font-size:9px;letter-spacing:.5px;
+  color:var(--cyan);background:rgba(var(--cyan-rgb),.07);
+  border:1px solid rgba(var(--cyan-rgb),.3);border-radius:6px;
+  padding:2px 7px;cursor:pointer;transition:background .15s,box-shadow .15s;
+}
+.ph .ph-btn:hover{background:rgba(var(--cyan-rgb),.16);box-shadow:0 0 10px rgba(var(--cyan-rgb),.25)}
+.ph .ph-btn + .tag{margin-left:6px}
+.pb{flex:1;min-height:0;position:relative;overflow:hidden}
+
+/* ===== 按钮 ===== */
+.btn{
+  font-family:var(--fontH);font-size:11px;letter-spacing:1px;
+  padding:9px 0;border-radius:8px;
+  border:1px solid;transition:all .25s;
+  text-align:center;
+  position:relative;overflow:hidden;
+}
+.btn::after{
+  content:'';position:absolute;top:0;left:-60%;width:40%;height:100%;
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.18),transparent);
+  transform:skewX(-18deg);
+  transition:left .55s ease;
+}
+.btn:hover::after{left:120%}
+.btn-cyan{
+  background:linear-gradient(135deg,rgba(var(--cyan-rgb),.2),rgba(var(--cyan-rgb),.05));
+  color:var(--cyan);border-color:rgba(var(--cyan-rgb),.4);
+}
+.btn-cyan:hover{box-shadow:0 0 16px rgba(var(--cyan-rgb),.4)}
+.btn-pink{
+  background:linear-gradient(135deg,rgba(var(--pink-rgb),.2),rgba(var(--purple-rgb),.1));
+  color:var(--pink);border-color:rgba(var(--pink-rgb),.4);
+}
+.btn-pink:hover{box-shadow:0 0 16px rgba(var(--pink-rgb),.4)}
+.btn-ghost{background:transparent;color:var(--text2);border-color:var(--border)}
+.btn-ghost:hover{color:var(--cyan);border-color:rgba(var(--cyan-rgb),.45)}
+.btn-gold{
+  background:linear-gradient(135deg,rgba(var(--gold-rgb),.18),rgba(var(--gold-rgb),.05));
+  color:var(--gold);border-color:rgba(var(--gold-rgb),.4);
+}
+.btn-gold:hover{box-shadow:0 0 16px rgba(var(--gold-rgb),.35)}
+.btn:disabled{opacity:.45;cursor:not-allowed;box-shadow:none}
+.btn:disabled::after{display:none}
+
+/* ===== 左列（上段）：K线 + 收益榜横向并排 ===== */
+#leftCol{
+  grid-area:left;flex:1.1 1 0;display:flex;flex-direction:row;
+  gap:10px;min-height:0;height:auto;
+}
+#kPanel{flex:1;min-width:0}
+#kBox{width:100%;height:100%}
+#kInfo{
+  position:absolute;left:12px;bottom:10px;
+  display:flex;align-items:center;gap:10px;
+  font-size:10px;font-family:var(--fontH);letter-spacing:1px;
+  color:var(--text2);
+  background:rgba(var(--bg-rgb),.62);
+  border:1px solid rgba(var(--cyan-rgb),.16);
+  border-radius:8px;padding:4px 10px;
+  backdrop-filter:blur(6px);
+  pointer-events:none;
+  opacity:0;transition:opacity .3s;
+}
+#kInfo.on{opacity:1}
+#kInfo b{color:var(--cyan);font-weight:700}
+#kInfo .up{color:var(--green)}
+#kInfo .dn{color:var(--red)}
+
+/* 弹幕 */
+#dmLayer{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:4}
+.dm{
+  position:absolute;left:100%;white-space:nowrap;
+  font-family:var(--fontH);font-size:11px;letter-spacing:.5px;
+  padding:3px 10px;border-radius:14px;
+  background:rgba(var(--bg-rgb),.72);
+  border:1px solid rgba(var(--cyan-rgb),.3);
+  color:var(--green);
+  backdrop-filter:blur(4px);
+  animation:dmFly linear forwards;
+}
+.dm.loss{color:var(--red);border-color:rgba(var(--red-rgb),.32)}
+.dm.warn{color:var(--gold);border-color:rgba(var(--gold-rgb),.32)}
+@keyframes dmFly{
+  from{transform:translateX(0);opacity:0}
+  8%{opacity:1}
+  to{transform:translateX(calc(-100vw - 100%));opacity:0}
+}
+
+/* ===== 中列（中段）：指标 + 活跃股池 + 交易明细横向并排 ===== */
+#midCol{
+  grid-area:mid;flex:1 1 0;display:flex;flex-direction:row;
+  gap:10px;min-height:0;height:auto;
+}
+#metricPanel{flex:none;width:340px;min-width:0}
+.metric-grid{
+  display:grid;grid-template-columns:repeat(3,1fr);
+  grid-auto-rows:minmax(0,1fr);align-content:stretch;
+  gap:6px;padding:8px;flex:1;min-height:0;
+}
+.metric{
+  background:rgba(255,255,255,.025);
+  border:1px solid rgba(255,255,255,.06);
+  border-radius:8px;padding:6px 8px;
+  display:flex;flex-direction:column;gap:2px;
+  min-height:0;justify-content:center;
+}
+.metric .mk{
+  font-size:9px;letter-spacing:1px;color:var(--dim);
+  font-family:var(--fontH);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.metric .mv{
+  font-family:var(--fontH);font-size:16px;font-weight:900;
+  color:var(--text2);letter-spacing:.5px;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.metric .mv.up{color:var(--green);text-shadow:0 0 12px rgba(var(--green-rgb),.35)}
+.metric .mv.dn{color:var(--red);text-shadow:0 0 12px rgba(var(--red-rgb),.35)}
+.metric .mv.hl{color:var(--cyan);text-shadow:0 0 12px rgba(var(--cyan-rgb),.35)}
+.metric .mv.sm{font-size:12px}
+
+#tradePanel{flex:1;min-width:0;min-height:0}
+#tradeList{
+  position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;
+  padding:6px 8px;
+}
+.tr-row{
+  display:flex;align-items:center;gap:8px;
+  padding:5px 6px;border-radius:6px;
+  font-size:10px;font-family:var(--fontH);
+  border-bottom:1px dashed rgba(255,255,255,.045);
+}
+.tr-row:last-child{border-bottom:none}
+.tr-i{width:28px;flex:none;color:var(--dim)}
+.tr-why{flex:1;min-width:0;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tr-ret{width:66px;flex:none;text-align:right;font-weight:700}
+.tr-ret.up{color:var(--green)}
+.tr-ret.dn{color:var(--red)}
+.tr-empty{
+  position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  font-size:10px;font-family:var(--fontH);letter-spacing:1px;color:var(--dim);
+}
+
+/* ===== 右列（下段）：信号 + 控制台 + 日志横向并排 ===== */
+#rightCol{
+  grid-area:right;flex:1.1 1 0;display:flex;flex-direction:row;
+  align-items:stretch;gap:10px;min-height:0;height:auto;
+}
+#ctrlPanel{flex:none;width:clamp(360px,30vw,540px);min-width:0;min-height:0}
+.ctrl-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:10px 12px}
+.field{display:flex;flex-direction:column;gap:4px}
+.field label{font-family:var(--fontH);font-size:9px;letter-spacing:1.2px;color:var(--dim)}
+.field input,.field select{
+  width:100%;height:32px;
+  background:rgba(255,255,255,.03);
+  border:1px solid rgba(var(--cyan-rgb),.18);
+  border-radius:7px;
+  padding:0 10px;
+  font-size:12px;color:var(--text);
+  transition:border-color .2s,box-shadow .2s;
+}
+.field input:focus,.field select:focus{
+  border-color:rgba(var(--cyan-rgb),.5);
+  box-shadow:0 0 12px rgba(var(--cyan-rgb),.16);
+}
+.field select option{background:#0a1022;color:var(--text)}
+.field input::placeholder{color:var(--dim)}
+.pref-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.pref-grid input{min-width:0;padding:0 8px;font-size:11px}
+.btn-row{display:flex;gap:8px}
+.btn-row .btn{flex:1}
+.pref-note{
+  width:100%;min-height:44px;resize:vertical;
+  background:rgba(255,255,255,.03);
+  border:1px solid rgba(var(--cyan-rgb),.18);
+  border-radius:7px;padding:7px 10px;
+  font-size:11px;line-height:1.6;color:var(--text);
+  font-family:var(--fontB);transition:border-color .2s,box-shadow .2s;
+}
+.pref-note:focus{border-color:rgba(var(--cyan-rgb),.5);box-shadow:0 0 12px rgba(var(--cyan-rgb),.16)}
+.pref-note::placeholder{color:var(--dim)}
+.pref-hint{font-size:9px;line-height:1.6;color:var(--dim);border-left:2px solid rgba(var(--gold-rgb),.5);padding-left:7px}
+.btn-main{height:44px;font-size:13px;letter-spacing:2px;border-radius:10px;font-weight:700}
+.prog{height:3px;border-radius:3px;background:rgba(255,255,255,.07);overflow:hidden}
+/* 宽屏下控制台双列排布，整块塞进一屏 */
+@media (min-width:901px){
+  .ctrl-body{
+    display:grid;grid-template-columns:1fr 1fr;
+    grid-auto-rows:min-content;align-content:start;
+    gap:6px 10px;overflow-y:auto;
+  }
+  .ctrl-body>div:nth-of-type(1){grid-column:1;grid-row:1}
+  .ctrl-body>div:nth-of-type(2){grid-column:1;grid-row:2}
+  .ctrl-body>div:nth-of-type(3){grid-column:2;grid-row:1}
+  .ctrl-body>div:nth-of-type(4){grid-column:2;grid-row:2}
+  .ctrl-body>.pref-hint,.ctrl-body>.btn-main,.ctrl-body>.btn-row,.ctrl-body>.prog{grid-column:1/-1}
+  .ctrl-body>.pref-hint{display:none}
+  .field{gap:3px}
+  .field label{font-size:8px;letter-spacing:.3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .pref-grid input{padding:0 5px;font-size:10px}
+  .pref-note{height:36px;min-height:36px}
+  .btn-main{height:36px;font-size:12px;letter-spacing:1.5px}
+}
+.prog-fill{
+  width:0;height:100%;border-radius:3px;
+  background:linear-gradient(90deg,var(--cyan),var(--pink));
+  box-shadow:0 0 10px rgba(var(--cyan-rgb),.7);
+  transition:width .28s ease;
+}
+
+#logPanel{flex:1;min-width:0;min-height:0}
+/* 右侧窄面板标题防换行 */
+#signalPanel .ph,#logPanel .ph{
+  font-size:9px;letter-spacing:.6px;padding:0 10px;gap:6px;
+  white-space:nowrap;overflow:hidden;
+}
+#signalPanel .ph .tag,#logPanel .ph .tag{flex:none;white-space:nowrap}
+#logOut{
+  position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;
+  padding:8px 10px;
+  font-size:10px;line-height:1.75;
+  font-family:var(--fontH);letter-spacing:.3px;
+  color:var(--text2);
+}
+#logOut div{word-break:break-all}
+#logOut .t{color:var(--dim);margin-right:6px}
+#logOut .ok{color:var(--green)}
+#logOut .er{color:var(--red)}
+#logOut .hi{color:var(--cyan)}
+#logOut .wn{color:var(--gold)}
+
+/* ===== 强势股池（位于中列，占据主高度） ===== */
+#poolPanel{flex:1.35;min-width:0;min-height:0}
+#poolList{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;padding:5px 10px}
+.pool-row{
+  display:flex;align-items:center;gap:9px;
+  padding:5px 6px;border-radius:6px;
+  font-size:10px;font-family:var(--fontH);
+  border-bottom:1px dashed rgba(255,255,255,.045);
+}
+.pool-row:last-child{border-bottom:none}
+.pool-row.in{background:rgba(var(--cyan-rgb),.06);box-shadow:inset 2px 0 0 var(--cyan)}
+.pool-n{width:20px;flex:none;color:var(--dim);font-size:9px}
+.pool-name{width:96px;flex:none;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pool-bar{flex:1;min-width:20px;height:4px;border-radius:2px;background:rgba(255,255,255,.06);overflow:hidden}
+.pool-bar i{display:block;height:100%;border-radius:2px;background:linear-gradient(90deg,var(--pink),var(--cyan))}
+.pool-sc{width:46px;flex:none;text-align:right;color:var(--cyan);font-weight:700}
+.pool-chg{width:58px;flex:none;text-align:right;font-weight:700}
+.pool-chg.up{color:var(--green)}
+.pool-chg.dn{color:var(--red)}
+.pool-chip{width:32px;flex:none;text-align:center;font-size:8px;letter-spacing:.5px;padding:1px 0;border-radius:8px}
+.pool-chip.ok{color:var(--gold);border:1px solid rgba(var(--gold-rgb),.4);background:rgba(var(--gold-rgb),.08)}
+.pool-chip.no{color:var(--dim);border:1px solid rgba(255,255,255,.1)}
+.pool-empty,.rank-empty{
+  position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  font-size:10px;font-family:var(--fontH);letter-spacing:1px;color:var(--dim);
+}
+
+/* ===== 策略排行（左段右侧，固定宽度） ===== */
+#rankPanel{flex:none;width:380px;min-width:0;height:auto}
+#rankList{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;padding:5px 8px}
+.rank-row{
+  padding:4px 6px 5px;border-radius:6px;
+  font-family:var(--fontH);
+  border-bottom:1px dashed rgba(255,255,255,.045);
+  cursor:pointer;transition:background .15s;
+}
+.rank-row:last-child{border-bottom:none}
+.rank-row:hover{background:rgba(var(--cyan-rgb),.07)}
+.rank-row.best{background:rgba(var(--gold-rgb),.07);box-shadow:inset 2px 0 0 var(--gold)}
+.rank-row.best:hover{background:rgba(var(--gold-rgb),.12)}
+.rank-row .rk-top{display:flex;align-items:center;gap:7px;font-size:10px}
+.rank-row .rk-sub{
+  display:flex;align-items:center;gap:6px;margin-top:2px;padding-left:25px;
+  font-size:9px;color:var(--dim);
+}
+.rank-row .rk-sub .rk-p{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rank-row .rk-sub .rk-meta{flex:none;color:rgba(157,180,224,.62)}
+.rank-n{width:18px;flex:none;color:var(--dim);font-size:9px}
+.rank-row.best .rank-n{color:var(--gold)}
+.rank-model{width:64px;flex:none;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rank-sym{flex:1;min-width:0;color:var(--dim);font-size:9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rank-ret{width:54px;flex:none;text-align:right;font-weight:700}
+.rank-ret.up{color:var(--green)}
+.rank-ret.dn{color:var(--red)}
+.rank-live{
+  flex:none;font-size:8px;letter-spacing:.5px;color:var(--gold);
+  border:1px solid rgba(var(--gold-rgb),.4);background:rgba(var(--gold-rgb),.08);
+  border-radius:8px;padding:0 4px;
+}
+.rank-btn{
+  flex:none;font-size:8px;letter-spacing:.5px;color:var(--cyan);
+  border:1px solid rgba(var(--cyan-rgb),.32);
+  border-radius:8px;padding:0 4px;opacity:0;transition:opacity .15s;
+}
+.rank-row:hover .rank-btn{opacity:1}
+.rank-cus{
+  display:inline-block;flex:none;font-size:8px;letter-spacing:.5px;color:var(--pink);
+  border:1px solid rgba(var(--pink-rgb),.4);background:rgba(var(--pink-rgb),.08);
+  border-radius:8px;padding:0 3px;margin-right:2px;vertical-align:1px;
+}
+.rank-valid{
+  flex:none;font-size:8px;letter-spacing:.3px;color:var(--cyan);
+  border:1px solid rgba(var(--cyan-rgb),.3);background:rgba(var(--cyan-rgb),.06);
+  border-radius:8px;padding:0 4px;white-space:nowrap;
+}
+.rank-valid.ok{color:var(--green);border-color:rgba(var(--green-rgb),.42);background:rgba(var(--green-rgb),.07)}
+.rank-valid.mid{color:var(--gold);border-color:rgba(var(--gold-rgb),.42);background:rgba(var(--gold-rgb),.07)}
+.rank-valid.bad{color:var(--red);border-color:rgba(var(--red-rgb),.42);background:rgba(var(--red-rgb),.07)}
+
+/* ===== 盘中信号（下段左侧） ===== */
+#signalPanel{flex:1.1;min-width:0;min-height:0}
+#sigBody{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;padding:6px 10px}
+.sig-live{
+  display:flex;align-items:center;gap:8px;
+  padding:2px 0 7px;margin-bottom:4px;
+  border-bottom:1px solid rgba(255,255,255,.07);
+  font-size:10px;font-family:var(--fontH);
+}
+.sig-live .lv-res{flex:1;min-width:0;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sig-chip{
+  flex:none;padding:1px 7px;border-radius:20px;
+  font-size:9px;font-weight:700;letter-spacing:.5px;font-family:var(--fontH);
+}
+.chip-buy{color:var(--green);border:1px solid rgba(var(--green-rgb),.42);background:rgba(var(--green-rgb),.1)}
+.chip-sell{color:var(--red);border:1px solid rgba(var(--red-rgb),.42);background:rgba(var(--red-rgb),.1)}
+.chip-wait{color:var(--gold);border:1px solid rgba(var(--gold-rgb),.34);background:rgba(var(--gold-rgb),.08)}
+.sig-row{
+  display:flex;align-items:center;gap:7px;
+  padding:4px 0;font-size:10px;font-family:var(--fontH);
+  border-bottom:1px dashed rgba(255,255,255,.04);
+}
+.sig-row:last-child{border-bottom:none}
+.sig-day{width:38px;flex:none;color:var(--dim);font-size:9px}
+.sig-txt{flex:1;min-width:0;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sig-ret{width:48px;flex:none;text-align:right;font-weight:700;color:var(--dim)}
+.sig-ret.up{color:var(--green)}
+.sig-ret.dn{color:var(--red)}
+
+/* ===== 闸门雷达（默认隐藏，显示时作为下段第四栏） ===== */
+#gatePanel{flex:none;width:200px;min-width:0;height:auto}
+#gatePanel[hidden]{display:none}
+.gate-body{position:absolute;inset:0;padding:6px 12px;display:flex;flex-direction:column;gap:5px;justify-content:center}
+.gate-row{display:flex;align-items:center;gap:8px;font-size:10px;font-family:var(--fontH);color:var(--text2)}
+.gate-row .gl{width:6px;height:6px;border-radius:50%;flex:none;background:rgba(255,255,255,.14)}
+.gate-row .gl.on{background:var(--green);box-shadow:0 0 8px var(--green)}
+.gate-row .gl.off{background:var(--red);box-shadow:0 0 6px rgba(var(--red-rgb),.45)}
+.gate-row .gl.idle{background:rgba(255,255,255,.18);box-shadow:none}
+.gate-row b{margin-left:auto;font-weight:400;font-size:9px;color:var(--dim)}
+.gate-heat{display:flex;align-items:center;gap:8px;margin-top:1px}
+.gate-heat span{font-size:9px;font-family:var(--fontH);color:var(--dim);letter-spacing:1px}
+.gate-heat .heat{flex:1;height:4px;border-radius:2px;background:rgba(255,255,255,.07);overflow:hidden}
+.gate-heat .heat i{display:block;height:100%;border-radius:2px;background:linear-gradient(90deg,var(--cyan),var(--pink));transition:width .3s}
+.gate-heat b{font-size:10px;font-family:var(--fontH);color:var(--cyan);min-width:34px;text-align:right}
+
+/* ===== 专业量化弹窗 ===== */
+.hd-link{
+  display:inline-flex;align-items:center;gap:4px;
+  font-family:var(--fontH);font-size:10px;letter-spacing:.5px;
+  color:var(--cyan);white-space:nowrap;cursor:pointer;
+  border:1px solid rgba(var(--cyan-rgb),.3);
+  background:rgba(var(--cyan-rgb),.07);
+  padding:3px 9px;border-radius:20px;
+  transition:.22s;
+}
+.hd-link:hover{background:rgba(var(--cyan-rgb),.16);box-shadow:0 0 14px rgba(var(--cyan-rgb),.3)}
+#proMask{
+  position:fixed;inset:0;z-index:860;display:none;
+  align-items:center;justify-content:center;
+  background:rgba(2,5,14,.76);backdrop-filter:blur(9px);
+}
+#proMask.on{display:flex}
+#proBox{width:min(440px,calc(100vw - 28px));max-height:calc(100vh - 36px);animation:tuneIn .16s ease-out}
+.pro-body{display:flex;flex-direction:column;gap:10px;padding:12px 14px 14px;overflow-y:auto}
+.pro-hook{
+  padding:9px 12px;border-radius:10px;
+  background:linear-gradient(135deg,rgba(var(--cyan-rgb),.12),rgba(var(--pink-rgb),.09));
+  border:1px solid rgba(var(--cyan-rgb),.28);
+}
+.pro-hook b{display:block;font-family:var(--fontH);font-size:12px;letter-spacing:1px;color:var(--text)}
+.pro-hook span{display:block;margin-top:4px;font-size:10px;line-height:1.7;color:var(--text2)}
+.pro-qrrow{display:flex;justify-content:center;align-items:flex-start;gap:12px}
+.pro-cell{
+  position:relative;width:min(180px,42vw);
+  border-radius:12px;overflow:hidden;
+  border:1px solid rgba(var(--cyan-rgb),.22);background:var(--deepB);
+  box-shadow:0 10px 26px rgba(0,0,0,.5);
+}
+.pro-cell img{display:block;width:100%}
+.pro-cell.qr img{height:auto;object-fit:contain}
+.pro-cell.pro img{height:100%;object-fit:cover}
+.pro-tip{
+  position:absolute;left:50%;transform:translateX(-50%);bottom:8px;white-space:nowrap;
+  background:linear-gradient(90deg,#12b7f5,#0a84ff);color:#fff;
+  font-size:10px;letter-spacing:.4px;padding:3px 11px;border-radius:999px;
+  box-shadow:0 3px 10px rgba(0,0,0,.35);
+}
+.pro-link{
+  display:flex;align-items:center;justify-content:center;gap:5px;
+  padding:10px;border-radius:9px;font-size:12px;font-weight:700;letter-spacing:.5px;color:#fff;
+  background:linear-gradient(100deg,#12b7f5,#0a84ff);
+  box-shadow:0 6px 18px rgba(18,183,245,.3);transition:transform .18s;
+}
+.pro-link:hover{transform:translateY(-1px)}
+.pro-trust{
+  display:flex;flex-direction:column;gap:5px;padding:9px 12px;border-radius:10px;
+  background:rgba(var(--green-rgb),.05);border:1px solid rgba(var(--green-rgb),.16);
+}
+.pro-trust div{display:flex;gap:7px;align-items:flex-start;font-size:10px;line-height:1.6;color:var(--text2)}
+.pro-trust b{flex:none;color:var(--green)}
+.pro-risk{font-size:9px;line-height:1.7;color:var(--dim);text-align:center}
+.pro-acts{display:flex;gap:8px}
+.pro-acts .btn{flex:1;height:36px;font-size:12px;letter-spacing:1.2px}
+
+/* ===== 弹窗（调参 / 策略详情） ===== */
+#tuneMask,#stratMask,#themeMask{
+  position:fixed;inset:0;z-index:800;display:none;
+  align-items:center;justify-content:center;
+  background:rgba(2,5,14,.74);backdrop-filter:blur(5px);
+}
+#tuneMask.on,#stratMask.on,#themeMask.on{display:flex}
+#tuneBox,#stratBox,#themeBox{
+  width:min(560px,calc(100vw - 28px));max-height:calc(100vh - 36px);
+  display:flex;flex-direction:column;overflow:hidden;
+  background:linear-gradient(180deg,rgba(10,16,34,.985),rgba(6,10,22,.985));
+  border:1px solid rgba(var(--cyan-rgb),.26);border-radius:14px;
+  box-shadow:0 24px 60px rgba(0,0,0,.6),0 0 40px rgba(var(--cyan-rgb),.08);
+  animation:tuneIn .16s ease-out;
+}
+@keyframes tuneIn{from{transform:translateY(10px) scale(.985);opacity:0}to{transform:none;opacity:1}}
+#tuneBox .ph,#stratBox .ph,#themeBox .ph{cursor:default}
+.tune-body{display:flex;flex-direction:column;gap:10px;padding:12px 14px 14px;overflow-y:auto}
+.tune-row{display:flex;align-items:center;gap:10px}
+.tune-row>label{
+  width:62px;flex:none;font-family:var(--fontH);font-size:9px;
+  letter-spacing:1.2px;color:var(--dim);
+}
+.tune-row select,.tune-row input[type=text]{
+  flex:1;min-width:0;height:32px;
+  background:rgba(255,255,255,.03);
+  border:1px solid rgba(var(--cyan-rgb),.18);border-radius:7px;
+  padding:0 8px;font-size:12px;color:var(--text);outline:none;
+}
+.tune-row select:focus{border-color:rgba(var(--cyan-rgb),.5)}
+.tune-row select option{background:#0a1022;color:var(--text)}
+.tune-params{display:flex;flex-wrap:wrap;gap:7px;flex:1;min-width:0}
+.pt-item{
+  display:flex;align-items:center;gap:6px;
+  background:rgba(255,255,255,.03);
+  border:1px solid rgba(255,255,255,.09);border-radius:7px;
+  padding:4px 9px;
+}
+.pt-item span{font-family:var(--fontH);font-size:9px;letter-spacing:.5px;color:var(--dim);white-space:nowrap}
+.pt-item input{
+  width:52px;height:20px;background:transparent;border:none;
+  border-bottom:1px solid rgba(var(--cyan-rgb),.3);
+  font-family:var(--fontH);font-size:12px;font-weight:700;color:var(--cyan);
+  text-align:center;outline:none;
+}
+.pt-item input:focus{border-bottom-color:var(--cyan)}
+.tune-prev{
+  font-family:var(--fontH);font-size:10px;letter-spacing:.4px;color:var(--text2);
+  background:rgba(var(--cyan-rgb),.05);
+  border:1px dashed rgba(var(--cyan-rgb),.22);border-radius:8px;
+  padding:8px 10px;line-height:1.75;min-height:52px;
+}
+.tune-prev b{color:var(--green)}
+.tune-prev i{color:var(--red);font-style:normal}
+.tune-prev .t2{color:var(--cyan)}
+.tune-note{font-size:9px;line-height:1.65;color:var(--dim);letter-spacing:.4px}
+.tune-acts{display:flex;gap:8px;padding-top:2px}
+.tune-acts .btn{flex:1;height:38px;font-size:12px;letter-spacing:1.5px}
+.tune-desc{
+  flex:1;min-width:0;height:50px;resize:vertical;
+  background:rgba(255,255,255,.03);
+  border:1px solid rgba(var(--cyan-rgb),.18);border-radius:7px;
+  padding:6px 8px;font-size:11px;line-height:1.6;color:var(--text);outline:none;
+}
+.tune-desc:focus{border-color:rgba(var(--cyan-rgb),.5)}
+.tune-airow{display:flex;align-items:center;gap:8px}
+.tune-ai{height:30px;flex:none;font-size:11px;letter-spacing:1px;padding:0 12px}
+.tune-ainote{flex:1;min-width:0;font-size:9px;line-height:1.5;color:var(--dim);letter-spacing:.3px}
+.tune-note-ai{
+  display:none;
+  font-family:var(--fontH);font-size:9px;line-height:1.75;color:var(--text2);
+  background:rgba(var(--pink-rgb),.05);
+  border:1px dashed rgba(var(--pink-rgb),.25);border-radius:8px;
+  padding:7px 9px;
+}
+.tune-note-ai.on{display:block}
+
+/* ===== 策略详情弹窗 ===== */
+#stratBox{width:min(660px,calc(100vw - 28px))}
+.sd-body{display:flex;flex-direction:column;gap:9px;padding:12px 14px 14px;overflow-y:auto}
+.sd-title{display:flex;align-items:center;gap:8px;font-family:var(--fontH);font-size:14px;font-weight:900;color:var(--text)}
+.sd-cat{
+  font-size:9px;letter-spacing:1px;color:var(--cyan);
+  border:1px solid rgba(var(--cyan-rgb),.3);background:rgba(var(--cyan-rgb),.06);
+  border-radius:8px;padding:1px 6px;
+}
+.sd-note{
+  font-family:var(--fontH);font-size:10px;line-height:1.75;color:var(--text2);
+  background:rgba(var(--pink-rgb),.05);
+  border:1px dashed rgba(var(--pink-rgb),.24);border-radius:8px;
+  padding:8px 10px;
+}
+.sd-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.sd-m{background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.07);border-radius:7px;padding:5px 7px}
+.sd-m .k{font-size:8px;font-family:var(--fontH);letter-spacing:.8px;color:var(--dim)}
+.sd-m .v{font-family:var(--fontH);font-size:13px;font-weight:900;color:var(--text);margin-top:1px}
+.sd-m .v.up{color:var(--green)}
+.sd-m .v.dn{color:var(--red)}
+.sd-sub{font-size:9px;font-family:var(--fontH);letter-spacing:1px;color:var(--dim)}
+.sd-list{max-height:190px;overflow-y:auto;border:1px solid rgba(255,255,255,.06);border-radius:8px}
+.sd-row{
+  display:flex;align-items:center;gap:8px;padding:6px 9px;
+  font-size:10px;font-family:var(--fontH);
+  border-bottom:1px dashed rgba(255,255,255,.05);cursor:pointer;
+}
+.sd-row:last-child{border-bottom:none}
+.sd-row:hover{background:rgba(var(--cyan-rgb),.07)}
+.sd-sym{width:62px;flex:none;color:var(--text2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sd-p{flex:1;min-width:0;color:var(--dim);font-size:9px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sd-life{width:50px;flex:none;text-align:right;color:var(--cyan);font-size:9px}
+.sd-ret{width:56px;flex:none;text-align:right;font-weight:700}
+.sd-ret.up{color:var(--green)}
+.sd-ret.dn{color:var(--red)}
+.sd-empty{padding:14px;text-align:center;font-size:10px;color:var(--dim);font-family:var(--fontH)}
+.sd-acts{display:flex;gap:8px;padding-top:2px}
+.sd-acts .btn{flex:1;height:36px;font-size:12px;letter-spacing:1.2px}
+
+/* ===== 题材挖掘弹窗 ===== */
+#themeBox{width:min(720px,calc(100vw - 28px))}
+.tm-body{
+  display:flex;flex-direction:column;gap:8px;padding:10px 14px;
+  overflow-y:auto;max-height:calc(100vh - 200px);
+}
+.tm-empty{
+  padding:30px 10px;text-align:center;font-family:var(--fontH);
+  font-size:11px;color:var(--dim);line-height:1.9;letter-spacing:.5px;
+}
+.tm-status{
+  font-family:var(--fontH);font-size:10px;letter-spacing:.5px;color:var(--text2);
+  background:rgba(var(--cyan-rgb),.05);border:1px dashed rgba(var(--cyan-rgb),.22);
+  border-radius:8px;padding:7px 10px;line-height:1.6;
+}
+.tm-overall{
+  font-family:var(--fontH);font-size:10px;line-height:1.8;color:var(--text2);
+  background:rgba(var(--gold-rgb),.05);border:1px solid rgba(var(--gold-rgb),.22);
+  border-radius:9px;padding:9px 11px;
+}
+.tm-overall b{display:block;color:var(--gold);font-size:10px;letter-spacing:1px;margin-bottom:3px}
+.tm-card{
+  background:rgba(255,255,255,.025);border:1px solid rgba(255,255,255,.07);
+  border-radius:10px;padding:9px 11px;display:flex;flex-direction:column;gap:6px;
+}
+.tm-head{display:flex;align-items:center;gap:8px}
+.tm-name{font-family:var(--fontH);font-size:13px;font-weight:900;color:var(--text)}
+.tm-phase{
+  font-size:9px;font-family:var(--fontH);letter-spacing:1px;
+  border-radius:7px;padding:1px 7px;border:1px solid transparent;
+}
+.tm-phase.hot{color:var(--green);border-color:rgba(var(--green-rgb),.4);background:rgba(var(--green-rgb),.08)}
+.tm-phase.mid{color:var(--cyan);border-color:rgba(var(--cyan-rgb),.35);background:rgba(var(--cyan-rgb),.06)}
+.tm-phase.bad{color:var(--red);border-color:rgba(var(--red-rgb),.35);background:rgba(var(--red-rgb),.06)}
+.tm-poss{margin-left:auto;font-family:var(--fontH);font-size:10px;color:var(--dim)}
+.tm-poss b{color:var(--gold);font-size:14px;margin-left:2px}
+.tm-bar{height:5px;border-radius:3px;background:rgba(255,255,255,.06);overflow:hidden}
+.tm-bar i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,var(--cyan),var(--gold));transition:width .4s}
+.tm-dims{display:flex;flex-wrap:wrap;gap:3px 12px;font-family:var(--fontH);font-size:9px;letter-spacing:.4px;color:var(--dim)}
+.tm-dims b{color:var(--text2);margin-left:3px}
+.tm-concl{font-family:var(--fontH);font-size:10px;line-height:1.75;color:var(--text2)}
+.tm-best{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  background:rgba(var(--cyan-rgb),.045);border:1px dashed rgba(var(--cyan-rgb),.2);
+  border-radius:8px;padding:5px 8px;font-family:var(--fontH);font-size:9px;
+}
+.tm-sym{color:var(--gold);font-weight:900;font-size:11px}
+.tm-strat{flex:1;min-width:0;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tm-res{color:var(--cyan)}
+.tm-ret{font-weight:900}
+.tm-ret.up{color:var(--green)}
+.tm-ret.dn{color:var(--red)}
+.tm-life{color:var(--cyan)}
+.tm-play{height:24px;font-size:10px;letter-spacing:.5px;padding:0 10px;flex:none}
+.tm-none{color:var(--dim);justify-content:center}
+.tm-acts{display:flex;gap:8px;padding:10px 14px 14px;border-top:1px solid rgba(255,255,255,.06)}
+.tm-acts .btn{flex:1;height:36px;font-size:12px;letter-spacing:1.2px}
+
+/* ===== 视觉冲击特效层 · VISUAL IMPACT ===== */
+
+/* ① 全屏闪光层（交易兑现 / 演练起止） */
+#flashFx{
+  position:fixed;inset:0;z-index:850;pointer-events:none;opacity:0;
+  background:radial-gradient(circle at 50% 46%,rgba(var(--cyan-rgb),.5),transparent 62%);
+  mix-blend-mode:screen;
+}
+#flashFx.go{animation:flashPop .62s ease-out}
+#flashFx.win{background:radial-gradient(circle at 50% 46%,rgba(var(--green-rgb),.55),transparent 62%)}
+#flashFx.loss{background:radial-gradient(circle at 50% 46%,rgba(var(--red-rgb),.5),transparent 62%)}
+#flashFx.mega{background:radial-gradient(circle at 50% 46%,rgba(var(--gold-rgb),.58),transparent 66%)}
+@keyframes flashPop{0%{opacity:0}10%{opacity:.92}100%{opacity:0}}
+
+/* ② 四角 HUD 装饰 */
+#hud{position:fixed;inset:8px;z-index:6;pointer-events:none}
+#hud i{
+  position:absolute;width:26px;height:26px;
+  border:1px solid rgba(var(--cyan-rgb),.34);
+  opacity:.6;animation:hudFloat 4.5s ease-in-out infinite;
+}
+#hud i:nth-child(1){left:0;top:0;border-right:0;border-bottom:0;border-top-left-radius:6px}
+#hud i:nth-child(2){right:0;top:0;border-left:0;border-bottom:0;border-top-right-radius:6px;animation-delay:.7s}
+#hud i:nth-child(3){left:0;bottom:0;border-right:0;border-top:0;border-bottom-left-radius:6px;animation-delay:1.4s}
+#hud i:nth-child(4){right:0;bottom:0;border-left:0;border-top:0;border-bottom-right-radius:6px;animation-delay:2.1s}
+@keyframes hudFloat{0%,100%{opacity:.3}50%{opacity:.9}}
+
+/* ③ 面板：顶边流光 + 悬停霓虹 + 入场 stagger */
+.panel{transition:box-shadow .4s,border-color .4s}
+.panel::before{
+  background:linear-gradient(90deg,transparent,var(--cyan),var(--pink),transparent);
+  background-size:220% 100%;
+  animation:topFlow 5.5s linear infinite;
+  opacity:.85;
+}
+@keyframes topFlow{0%{background-position:120% 0}100%{background-position:-120% 0}}
+.panel:hover{
+  border-color:rgba(var(--cyan-rgb),.34);
+  box-shadow:0 0 26px rgba(var(--cyan-rgb),.1),inset 0 0 22px rgba(var(--cyan-rgb),.035);
+}
+#kPanel{box-shadow:0 0 0 1px rgba(var(--cyan-rgb),.06),0 0 30px rgba(var(--cyan-rgb),.07)}
+#app.on .panel{animation:panelIn .55s cubic-bezier(.2,.7,.3,1) backwards}
+#app.on #kPanel{animation-delay:.04s}
+#app.on #poolPanel{animation-delay:.1s}
+#app.on #metricPanel{animation-delay:.16s}
+#app.on #rankPanel{animation-delay:.22s}
+#app.on #tradePanel{animation-delay:.28s}
+#app.on #ctrlPanel{animation-delay:.1s}
+#app.on #signalPanel{animation-delay:.18s}
+#app.on #gatePanel{animation-delay:.26s}
+#app.on #logPanel{animation-delay:.34s}
+@keyframes panelIn{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+
+/* ④ K 线面板：霓虹扫描 + 顶部辉光 */
+#kBox{position:relative}
+#kBox::before{
+  content:'';position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(120% 90% at 50% 0%,rgba(var(--cyan-rgb),.08),transparent 60%);
+}
+#kBox::after{
+  content:'';position:absolute;inset:0;pointer-events:none;
+  background:linear-gradient(100deg,transparent 42%,rgba(var(--cyan-rgb),.07) 50%,transparent 58%);
+  background-size:220% 100%;
+  animation:kSweep 4.2s linear infinite;
+}
+@keyframes kSweep{0%{background-position:130% 0}100%{background-position:-130% 0}}
+#kPanel.busy{box-shadow:0 0 0 1px rgba(var(--cyan-rgb),.18),0 0 34px rgba(var(--cyan-rgb),.16)}
+
+/* ⑤ 指标数字：变化闪光 / 卡片悬浮 */
+.metric{transition:transform .3s,border-color .3s,box-shadow .3s;position:relative;overflow:hidden}
+.metric:hover{transform:translateY(-2px);border-color:rgba(var(--cyan-rgb),.3);box-shadow:0 6px 18px rgba(0,0,0,.35),0 0 16px rgba(var(--cyan-rgb),.12)}
+.metric .mv.flash-up{animation:numFlashUp .62s ease-out}
+.metric .mv.flash-dn{animation:numFlashDn .62s ease-out}
+.metric .mv.flash-hl{animation:numFlashHl .62s ease-out}
+@keyframes numFlashUp{0%{transform:scale(1.2);filter:brightness(1.9)}100%{transform:scale(1);filter:none}}
+@keyframes numFlashDn{0%{transform:scale(1.2);filter:brightness(1.9)}100%{transform:scale(1);filter:none}}
+@keyframes numFlashHl{0%{transform:scale(1.12);filter:brightness(1.7)}100%{transform:scale(1);filter:none}}
+
+/* ⑥ 按钮：主按钮呼吸光 / 题材按钮金光扫过 / 运行扫描态 */
+.btn-main{animation:btnBreath 2.8s ease-in-out infinite}
+@keyframes btnBreath{0%,100%{box-shadow:0 0 0 rgba(var(--cyan-rgb),0)}50%{box-shadow:0 0 20px rgba(var(--cyan-rgb),.34)}}
+#themeBtn{position:relative;overflow:hidden}
+#themeBtn::before{
+  content:'';position:absolute;top:0;left:-70%;width:45%;height:100%;
+  background:linear-gradient(90deg,transparent,rgba(var(--gold-rgb),.24),transparent);
+  transform:skewX(-18deg);animation:goldSweep 3.6s ease-in-out infinite;
+}
+@keyframes goldSweep{0%{left:-70%}55%,100%{left:130%}}
+.btn-main:disabled::before{
+  content:'';position:absolute;inset:0;
+  background:linear-gradient(90deg,transparent,rgba(var(--cyan-rgb),.28),transparent);
+  animation:runScan 1.1s linear infinite;
+}
+@keyframes runScan{0%{transform:translateX(-100%)}100%{transform:translateX(100%)}}
+
+/* ⑦ 弹幕分级：普通 / 大额 / 超神 / 亏损 */
+.dm.big{font-size:14px;padding:5px 14px;font-weight:900;box-shadow:0 0 18px rgba(var(--green-rgb),.32)}
+.dm.gold{color:var(--gold);border-color:rgba(var(--gold-rgb),.5);box-shadow:0 0 20px rgba(var(--gold-rgb),.38)}
+.dm.mega{
+  font-size:16px;letter-spacing:1.5px;font-weight:900;
+  color:var(--gold);border-color:rgba(var(--gold-rgb),.72);
+  background:rgba(var(--gold-rgb),.1);
+  box-shadow:0 0 28px rgba(var(--gold-rgb),.55);
+}
+.dm.loss.big{box-shadow:0 0 18px rgba(var(--red-rgb),.4)}
+
+/* ⑧ 题材卡片与进度条流光 */
+.tm-card{transition:border-color .3s,box-shadow .3s,transform .3s}
+.tm-card:hover{transform:translateY(-2px);border-color:rgba(var(--gold-rgb),.42);box-shadow:0 8px 24px rgba(0,0,0,.4),0 0 18px rgba(var(--gold-rgb),.14)}
+.tm-bar i{
+  background-image:linear-gradient(90deg,var(--cyan),var(--gold),var(--cyan));
+  background-size:200% 100%;animation:barFlow 2.6s linear infinite;
+}
+@keyframes barFlow{0%{background-position:0 0}100%{background-position:200% 0}}
+
+/* ⑨ 榜单行悬浮 / 交易行入场 */
+.rank-row{transition:background .25s,transform .25s}
+.rank-row:hover{transform:translateX(2px);background:rgba(var(--cyan-rgb),.07)}
+.tr-row.new{animation:trIn .5s ease-out;background:rgba(var(--cyan-rgb),.06)}
+@keyframes trIn{from{transform:translateX(-10px);opacity:0}to{transform:none;opacity:1}}
+
+/* ⑩ 品牌 / 徽标 / 底部氛围呼吸 */
+.brand{filter:drop-shadow(0 0 10px rgba(var(--cyan-rgb),.25))}
+.live-badge{animation:badgeGlow 2.4s ease-in-out infinite}
+@keyframes badgeGlow{0%,100%{box-shadow:0 0 0 rgba(var(--green-rgb),0)}50%{box-shadow:0 0 16px rgba(var(--green-rgb),.32)}}
+body::after{
+  content:'';position:fixed;inset:0;z-index:1;pointer-events:none;
+  background:radial-gradient(60% 50% at 50% 105%,rgba(var(--purple-rgb),.09),transparent 72%);
+  animation:bgBreath 8s ease-in-out infinite;
+}
+@keyframes bgBreath{0%,100%{opacity:.45}50%{opacity:1}}
+.load-logo::before{
+  content:'';position:absolute;inset:-14px;border-radius:24px;
+  border:1px solid rgba(var(--cyan-rgb),.35);
+  animation:logoRing 2.4s ease-out infinite;
+}
+@keyframes logoRing{0%{transform:scale(.85);opacity:.8}100%{transform:scale(1.35);opacity:0}}
+
+/* ⑫ 榜单 / 股池批量入场 stagger */
+#rankList.stagger .rank-row{animation:rkIn .52s cubic-bezier(.2,.7,.3,1) backwards}
+#rankList.stagger .rank-row:nth-child(1){animation-delay:.02s}
+#rankList.stagger .rank-row:nth-child(2){animation-delay:.06s}
+#rankList.stagger .rank-row:nth-child(3){animation-delay:.10s}
+#rankList.stagger .rank-row:nth-child(4){animation-delay:.14s}
+#rankList.stagger .rank-row:nth-child(5){animation-delay:.18s}
+#rankList.stagger .rank-row:nth-child(6){animation-delay:.22s}
+#rankList.stagger .rank-row:nth-child(7){animation-delay:.26s}
+#rankList.stagger .rank-row:nth-child(8){animation-delay:.30s}
+#rankList.stagger .rank-row:nth-child(9){animation-delay:.34s}
+#rankList.stagger .rank-row:nth-child(10){animation-delay:.38s}
+@keyframes rkIn{from{opacity:0;transform:translateY(9px) scale(.985)}to{opacity:1;transform:none}}
+#poolList.stagger .pool-row{animation:plIn .46s cubic-bezier(.2,.7,.3,1) backwards}
+#poolList.stagger .pool-row:nth-child(1){animation-delay:.02s}
+#poolList.stagger .pool-row:nth-child(2){animation-delay:.05s}
+#poolList.stagger .pool-row:nth-child(3){animation-delay:.08s}
+#poolList.stagger .pool-row:nth-child(4){animation-delay:.11s}
+#poolList.stagger .pool-row:nth-child(5){animation-delay:.14s}
+#poolList.stagger .pool-row:nth-child(6){animation-delay:.17s}
+#poolList.stagger .pool-row:nth-child(7){animation-delay:.20s}
+#poolList.stagger .pool-row:nth-child(8){animation-delay:.23s}
+#poolList.stagger .pool-row:nth-child(9){animation-delay:.26s}
+#poolList.stagger .pool-row:nth-child(10){animation-delay:.29s}
+#poolList.stagger .pool-row:nth-child(n+11){animation-delay:.32s}
+@keyframes plIn{from{opacity:0;transform:translateX(-12px)}to{opacity:1;transform:none}}
+
+/* ⑬ K线面板：演练期 conic 跑马灯边框 */
+@property --kAng{syntax:'<angle>';inherits:false;initial-value:0deg}
+#kFrame{
+  position:absolute;inset:0;z-index:3;pointer-events:none;border-radius:12px;
+  padding:1.5px;opacity:0;transition:opacity .5s;
+  background:conic-gradient(from var(--kAng,0deg),
+    transparent 0 54%,rgba(var(--cyan-rgb),.85) 71%,
+    rgba(var(--pink-rgb),.9) 81%,transparent 95%);
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);
+  -webkit-mask-composite:xor;mask-composite:exclude;
+}
+#kPanel.busy #kFrame{opacity:1;animation:kRun 3s linear infinite}
+@keyframes kRun{to{--kAng:360deg}}
+
+/* ⑭ 日志逐行入场 */
+#logOut div{animation:logIn .38s ease-out}
+@keyframes logIn{from{opacity:0;transform:translateX(-6px)}to{opacity:1;transform:none}}
+
+/* ⑮ 弹窗：背景渐显 + 开启辉光脉冲 */
+#tuneMask.on,#stratMask.on,#themeMask.on{animation:maskIn .28s ease-out}
+@keyframes maskIn{from{opacity:0}to{opacity:1}}
+#tuneMask.on #tuneBox,#stratMask.on #stratBox,#themeMask.on #themeBox{
+  animation:tuneIn .3s cubic-bezier(.2,.7,.3,1),boxGlow .95s ease-out;
+}
+@keyframes boxGlow{
+  0%{box-shadow:0 24px 60px rgba(0,0,0,.6),0 0 0 rgba(var(--cyan-rgb),0)}
+  38%{box-shadow:0 24px 60px rgba(0,0,0,.6),0 0 36px rgba(var(--cyan-rgb),.3)}
+  100%{box-shadow:0 24px 60px rgba(0,0,0,.6),0 0 40px rgba(var(--cyan-rgb),.08)}
+}
+
+/* ⑯ 进度条流光 */
+.prog-fill{
+  background-image:linear-gradient(90deg,var(--cyan),var(--pink),var(--cyan));
+  background-size:200% 100%;animation:barFlow 2.2s linear infinite;
+}
+
+/* ⑰ 指标卡光斑扫过 */
+.metric::after{
+  content:'';position:absolute;top:0;left:-60%;width:38%;height:100%;
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.07),transparent);
+  transform:skewX(-16deg);pointer-events:none;
+  animation:metSheen 5.2s ease-in-out infinite;
+}
+.metric:nth-child(2n)::after{animation-delay:1.4s}
+.metric:nth-child(3n)::after{animation-delay:2.6s}
+@keyframes metSheen{0%{left:-60%}42%,100%{left:130%}}
+
+/* ⑱ 热度条 / 股池强度条流光 */
+.gate-heat .heat i,.pool-bar i{
+  background-image:linear-gradient(90deg,var(--cyan),var(--pink),var(--cyan));
+  background-size:200% 100%;animation:barFlow 2.8s linear infinite;
+}
+
+/* ⑲ 最优策略行金边呼吸 + 实时信号灯 */
+.rank-row.best{animation:bestPulse 2.6s ease-in-out infinite}
+@keyframes bestPulse{
+  0%,100%{box-shadow:inset 2px 0 0 var(--gold),0 0 0 rgba(var(--gold-rgb),0)}
+  50%{box-shadow:inset 2px 0 0 var(--gold),0 0 16px rgba(var(--gold-rgb),.18)}
+}
+.chip-buy,.chip-sell{animation:chipGlow 2.2s ease-in-out infinite}
+@keyframes chipGlow{0%,100%{filter:brightness(1)}50%{filter:brightness(1.35)}}
+.sig-live .lv-res{text-shadow:0 0 10px rgba(var(--cyan-rgb),.3)}
+
+/* ⑳ 品牌字流光 */
+.brand{
+  background-image:linear-gradient(90deg,var(--cyan),var(--pink),var(--cyan));
+  background-size:220% 100%;animation:brandFlow 6s linear infinite;
+}
+@keyframes brandFlow{0%{background-position:120% 0}100%{background-position:-120% 0}}
+
+/* ㉑ 最优策略行：左侧金条呼吸 */
+.rank-row{position:relative}
+.rank-row.best::before{
+  content:'';position:absolute;left:0;top:1px;bottom:1px;width:2px;border-radius:2px;
+  background:var(--gold);box-shadow:0 0 9px rgba(var(--gold-rgb),.75);
+  animation:bestBar 2.6s ease-in-out infinite;
+}
+@keyframes bestBar{0%,100%{width:2px;opacity:.65}50%{width:4px;opacity:1}}
+
+/* ㉒ 演练中 K 线标题字距呼吸 */
+#kPanel.busy #kTag{
+  animation:kTagBreath 3.2s ease-in-out infinite;
+}
+@keyframes kTagBreath{
+  0%,100%{letter-spacing:1px;color:var(--dim)}
+  50%{letter-spacing:2.6px;color:var(--cyan);text-shadow:0 0 8px rgba(var(--cyan-rgb),.55)}
+}
+
+/* ㉓ 行情浮层上浮入场 */
+#kInfo{transform:translateY(7px);transition:opacity .3s,transform .3s}
+#kInfo.on{transform:none}
+
+/* ㉔ 股池入选行：青边闪一次 */
+.pool-row.in{animation:poolEdge 1.1s ease-out}
+@keyframes poolEdge{
+  0%{background:rgba(var(--cyan-rgb),.24);box-shadow:inset 2px 0 0 var(--cyan),0 0 16px rgba(var(--cyan-rgb),.34)}
+  100%{background:rgba(var(--cyan-rgb),.06);box-shadow:inset 2px 0 0 var(--cyan),0 0 0 rgba(var(--cyan-rgb),0)}
+}
+
+/* ㉕ 弹窗遮罩：打开时背景加强虚化 */
+#tuneMask,#stratMask,#themeMask{transition:backdrop-filter .34s ease}
+#tuneMask.on,#stratMask.on,#themeMask.on{backdrop-filter:blur(10px)}
+
+/* ㉖ 交易行：最新一笔霓虹脉冲 */
+.tr-row.new{box-shadow:inset 2px 0 0 rgba(var(--cyan-rgb),.8)}
+
+/* ㉗ 滚动区顶部／底部渐隐，避免内容硬切 */
+#tradeList,#poolList,#rankList{
+  -webkit-mask-image:linear-gradient(180deg,transparent 0,#000 8px,#000 calc(100% - 8px),transparent 100%);
+  mask-image:linear-gradient(180deg,transparent 0,#000 8px,#000 calc(100% - 8px),transparent 100%);
+}
+
+/* ㉘ 载入页：标题呼吸 + 进度流光 */
+.load-title{animation:ldPulse 2.2s ease-in-out infinite}
+@keyframes ldPulse{0%,100%{filter:brightness(1)}50%{filter:brightness(1.4)}}
+.load-fill{
+  background-image:linear-gradient(90deg,var(--cyan),var(--pink),var(--cyan));
+  background-size:200% 100%;animation:barFlow 1.8s linear infinite;
+}
+
+/* ㉙ 超神兑现：整屏微震 */
+#app.shake{animation:appShake .38s cubic-bezier(.36,.07,.19,.97)}
+@keyframes appShake{
+  0%,100%{transform:none}
+  15%{transform:translate(-2px,1px)}
+  30%{transform:translate(3px,-2px)}
+  45%{transform:translate(-3px,2px)}
+  60%{transform:translate(2px,-1px)}
+  75%{transform:translate(-1px,1px)}
+}
+
+/* ㉚ 全屏冲击波光环 */
+#flashFx.go::after{
+  content:'';position:absolute;left:50%;top:46%;
+  width:46px;height:46px;margin:-23px 0 0 -23px;border-radius:50%;
+  border:2px solid rgba(var(--cyan-rgb),.85);
+  box-shadow:0 0 22px rgba(var(--cyan-rgb),.5);pointer-events:none;
+  animation:ringPop .78s cubic-bezier(.15,.6,.3,1) forwards;
+}
+#flashFx.win::after{border-color:rgba(var(--green-rgb),.85);box-shadow:0 0 22px rgba(var(--green-rgb),.5)}
+#flashFx.loss::after{border-color:rgba(var(--red-rgb),.8);box-shadow:0 0 22px rgba(var(--red-rgb),.45)}
+#flashFx.mega::after{border-color:rgba(var(--gold-rgb),.95);box-shadow:0 0 28px rgba(var(--gold-rgb),.7)}
+@keyframes ringPop{
+  0%{width:46px;height:46px;margin:-23px 0 0 -23px;opacity:.95}
+  100%{width:min(94vw,1050px);height:min(94vw,1050px);margin:calc(min(94vw,1050px) / -2) 0 0 calc(min(94vw,1050px) / -2);opacity:0}
+}
+
+/* ㉛ 演练中：面板标题点呼吸 */
+#kPanel.busy .ph .dot{animation:dotLive 1.4s ease-in-out infinite}
+@keyframes dotLive{0%,100%{box-shadow:0 0 0 rgba(var(--pink-rgb),0)}50%{box-shadow:0 0 10px rgba(var(--pink-rgb),.9)}}
+
+/* ⑪ 动效降级 */
+@media (prefers-reduced-motion: reduce){
+  *{animation-duration:.001ms !important;animation-iteration-count:1 !important;transition-duration:.001ms !important}
+}
+
+/* ===== 滚动条 ===== */
+::-webkit-scrollbar{width:5px;height:5px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:rgba(var(--cyan-rgb),.22);border-radius:3px}
+::-webkit-scrollbar-thumb:hover{background:rgba(var(--cyan-rgb),.4)}
+
+/* ===== 响应式：纵向三段式（整屏一页） ===== */
+/* ≤1260px：三段仍横向并排，收窄旁栏与字号 */
+@media (max-width:1260px){
+  #rankPanel{width:320px}
+  #metricPanel{width:290px}
+  #ctrlPanel{width:clamp(320px,30vw,420px)}
+  #gatePanel{width:180px}
+  .ctrl-body{gap:6px;padding:9px}
+  #ctrlPanel .ph{font-size:9px;letter-spacing:.5px;padding:0 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .field{gap:3px}
+  .btn-main{height:36px;font-size:12px;letter-spacing:1px}
+  .metric-grid{gap:5px;padding:6px}
+  .metric{padding:5px 7px}
+  .metric .mv{font-size:13px}
+  .metric .mv.sm{font-size:11px}
+  .pool-name{width:78px}
+  .pool-bar{min-width:14px}
+  #sigBody{padding:5px 8px}
+  .gate-body{padding:6px 9px}
+}
+/* ≤900px：窄屏改为段内纵向堆叠，允许整页滚动 */
+@media (max-width:900px){
+  #app{overflow-y:auto}
+  .hd-opt{display:none}
+  #leftCol{flex-direction:column;flex:none;height:auto}
+  #kPanel{flex:none;height:360px}
+  #rankPanel{width:auto;height:220px}
+  #midCol{flex-direction:column;flex:none;height:auto}
+  #metricPanel{width:auto;flex:none;height:auto}
+  #poolPanel{flex:none;height:320px;min-height:0}
+  #tradePanel{flex:none;height:200px}
+  #rightCol{flex-direction:column;flex:none;height:auto}
+  #ctrlPanel{width:auto;flex:none}
+  #ctrlPanel .ctrl-body{flex:1 0 auto;overflow:visible}
+  #signalPanel{flex:none;height:210px}
+  #gatePanel{width:auto;height:104px}
+  #logPanel{flex:none;height:210px}
+}
+/* 中等高度屏幕：压缩控制台，保证按钮与进度条不出面板 */
+@media (min-width:901px) and (max-height:880px){
+  .pref-hint{display:none}
+  .pref-note{height:30px;min-height:30px}
+  .ctrl-body{gap:5px;padding:6px 8px}
+  .field input,.field select{height:26px}
+  .field label{font-size:8px;letter-spacing:.6px}
+  .btn-main{height:30px;font-size:11px;letter-spacing:1px}
+  .btn-row .btn{height:30px;font-size:11px;padding:0 6px;letter-spacing:.5px}
+  .metric .mv{font-size:14px}
+}
+/* 矮屏：再压一档 */
+@media (min-width:901px) and (max-height:720px){
+  .field input,.field select{height:24px}
+  .btn-main{height:28px}
+  .btn-row .btn{height:28px}
+  .pref-note{height:26px;min-height:26px}
+  .ctrl-body{gap:4px;padding:5px 8px}
+  .metric{padding:3px 6px}
+  .metric .mk{font-size:8px;letter-spacing:.4px}
+  .metric .mv{font-size:12px}
+  .metric .mv.sm{font-size:10px}
+  #kPanel .ph,#rankPanel .ph,#poolPanel .ph,#tradePanel .ph,#metricPanel .ph,#signalPanel .ph,#ctrlPanel .ph,#logPanel .ph{height:26px}
+  .gate-body{gap:3px;padding:5px 10px}
+}
+</style>
+</head>
+<body>
+<canvas id="rain"></canvas>
+<canvas id="gridGlow"></canvas>
+<div class="scanline"></div>
+<div id="flashFx"></div>
+<div id="hud"><i></i><i></i><i></i><i></i></div>
+
+<div id="loading">
+  <div class="load-logo"></div>
+  <div class="load-title">SHORT-TERM QUANT</div>
+  <div class="load-bar"><div class="load-fill" id="loadFill"></div></div>
+  <div class="load-status" id="loadStatus">正在唤醒短线量化引擎...</div>
+</div>
+
+<div id="app">
+  <header>
+    <span class="brand">短线量化引擎 <small>SHORT-TERM QUANT ENGINE</small></span>
+    <span class="live-badge"><i></i>ENGINE ONLINE</span>
+    <span class="hd-spacer"></span>
+    <span class="hd-meta">数据源 <b>新浪 / 腾讯</b></span>
+    <span class="hd-meta">周期 <b>日线</b></span>
+    <span class="hd-meta hd-opt">活跃池 <b id="hdPool">—</b></span>
+    <span class="hd-meta hd-opt">策略组 <b id="hdStrat">—</b></span>
+    <span class="hd-link" id="proBtn" title="专业量化交流">📈 专业量化</span>
+    <span class="hd-meta" id="hdDate">—</span>
+  </header>
+
+  <div id="leftCol">
+    <div class="panel" id="kPanel">
+      <div class="ph">
+        <span class="dot pink"></span>日K线演练 · DAILY K-LINE
+        <span class="tag" id="kTag">待生成</span>
+      </div>
+      <div class="pb">
+        <div id="kBox"></div>
+        <div id="kInfo"></div>
+        <div id="dmLayer"></div>
+      </div>
+      <div id="kFrame"></div>
+    </div>
+    <div class="panel" id="rankPanel">
+      <div class="ph"><span class="dot pink"></span>AI策略收益榜 · AI RANK<button class="ph-btn" id="tuneBtn" type="button">⚙ 调参</button><span class="tag" id="rTag">0 组</span></div>
+      <div class="pb">
+        <div id="rankList"><div class="rank-empty">暂无策略 · 点击一键生成</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="midCol">
+    <div class="panel" id="metricPanel">
+      <div class="ph"><span class="dot"></span>策略表现 · PERFORMANCE<span class="tag" id="mTag">—</span></div>
+      <div class="metric-grid" id="metricGrid">
+        <div class="metric"><div class="mk">总收益率</div><div class="mv" id="mRet">—</div></div>
+        <div class="metric"><div class="mk">胜率</div><div class="mv" id="mWin">—</div></div>
+        <div class="metric"><div class="mk">盈亏比</div><div class="mv" id="mPay">—</div></div>
+        <div class="metric"><div class="mk">交易次数</div><div class="mv" id="mN">—</div></div>
+        <div class="metric"><div class="mk">最大回撤</div><div class="mv" id="mDD">—</div></div>
+        <div class="metric"><div class="mk">日均收益</div><div class="mv" id="mDay">—</div></div>
+        <div class="metric"><div class="mk">最大连亏</div><div class="mv" id="mLoss">—</div></div>
+        <div class="metric"><div class="mk">策略有效期</div><div class="mv" id="mLife">—</div></div>
+        <div class="metric"><div class="mk">匹配策略</div><div class="mv sm hl" id="mModel">—</div></div>
+      </div>
+    </div>
+    <div class="panel" id="poolPanel">
+      <div class="ph"><span class="dot gold"></span>活跃股池 · ACTIVE POOL<span class="tag" id="pTag">待筛选</span></div>
+      <div class="pb">
+        <div id="poolList"><div class="pool-empty">暂无候选 · 点击一键生成</div></div>
+      </div>
+    </div>
+    <div class="panel" id="tradePanel">
+      <div class="ph"><span class="dot gold"></span>交易明细 · TRADES<span class="tag" id="tTag">0 笔</span></div>
+      <div class="pb">
+        <div id="tradeList"><div class="tr-empty" id="trEmpty">暂无交易</div></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="rightCol">
+    <div class="panel" id="signalPanel">
+      <div class="ph"><span class="dot"></span>盘中信号 · SIGNAL FEED<span class="tag" id="sTag">待演练</span></div>
+      <div class="pb"><div id="sigBody"></div></div>
+    </div>
+    <div class="panel" id="ctrlPanel">
+      <div class="ph"><span class="dot green"></span>一键控制台 · ONE-CLICK</div>
+      <div class="ctrl-body">
+        <div class="field">
+          <label>(可留空 = 自动在活跃池中筛选)</label>
+          <input id="codeInput" type="text" placeholder="如 600519 / sz000001，留空自动筛选" autocomplete="off">
+        </div>
+        <div class="field">
+          <label>历史数据天数</label>
+          <select id="daysSel">
+            <option value="250">250 个交易日</option>
+            <option value="500">500 个交易日</option>
+            <option value="750">750 个交易日</option>
+            <option value="1000" selected>1000 个交易日（约 4 年）</option>
+            <option value="1023">1023 个交易日（最全）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>偏好 胜率% / 赔率 / 止盈% / 止损%</label>
+          <div class="pref-grid">
+            <input id="prefWin" type="number" min="0" max="100" step="1" placeholder="55" autocomplete="off">
+            <input id="prefPay" type="number" min="0" step="0.1" placeholder="1.5" autocomplete="off">
+            <input id="prefTp" type="number" min="0" step="0.1" placeholder="4" autocomplete="off">
+            <input id="prefSl" type="number" min="0" step="0.1" placeholder="3" autocomplete="off">
+          </div>
+        </div>
+        <div class="field">
+          <label>策略备注 · 写进 AI 策略说明</label>
+          <textarea id="prefNote" class="pref-note" placeholder="如：只做放量突破，仓位不超 3 成，破 5 日线离场"></textarea>
+        </div>
+        <div class="pref-hint">偏好会在回测后挑选策略时生效：优先选平均胜率 / 赔率达标的那套。</div>
+        <button class="btn btn-cyan btn-main" id="goBtn">⚡ 一键生成并演练</button>
+        <div class="btn-row">
+          <button class="btn btn-gold" id="themeBtn">🎯 题材挖掘 · AI 机会</button>
+          <button class="btn btn-ghost" id="stopBtn" disabled>⏹ 停止演练</button>
+        </div>
+        <div class="prog"><div class="prog-fill" id="progFill"></div></div>
+      </div>
+    </div>
+    <div class="panel" id="gatePanel" hidden>
+      <div class="ph"><span class="dot green"></span>闸门雷达 · GATE RADAR<span class="tag" id="gTag">—</span></div>
+      <div class="pb">
+        <div class="gate-body">
+          <div class="gate-row"><i class="gl" id="gLampBull"></i>均线多头<b id="gBull">—</b></div>
+          <div class="gate-row"><i class="gl" id="gLampNear"></i>近20日高<b id="gNear">—</b></div>
+          <div class="gate-row"><i class="gl" id="gLampVol"></i>量能达标<b id="gVol">—</b></div>
+          <div class="gate-heat"><span>强度</span><div class="heat"><i id="gHeatBar" style="width:0"></i></div><b id="gScore">—</b></div>
+        </div>
+      </div>
+    </div>
+    <div class="panel" id="logPanel">
+      <div class="ph"><span class="dot"></span>运行日志 · LOG</div>
+      <div class="pb"><div id="logOut"></div></div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 自定义策略参数弹窗 ===== -->
+<div id="tuneMask">
+  <div id="tuneBox" class="panel">
+    <div class="ph">
+      <span class="dot pink"></span>自定义策略参数 · PARAM TUNE
+      <span class="tag" id="tuneTag">改完即回测</span>
+    </div>
+    <div class="tune-body">
+      <div class="tune-row"><label>标的</label><select id="tuneSym"></select></div>
+      <div class="tune-row"><label>模型</label><select id="tuneModel"></select></div>
+      <div class="tune-row"><label>描述</label><textarea class="tune-desc" id="tuneDesc" placeholder="打字描述策略，如：突破20日新高，量比2.0倍，周期30天"></textarea></div>
+      <div class="tune-row"><label>参数</label><div class="tune-params" id="tuneParamBox"></div></div>
+      <div class="tune-airow">
+        <button class="btn btn-pink tune-ai" id="tuneAi" type="button">✨ AI 解析描述 · 生成备注</button>
+        <span class="tune-ainote" id="tuneAiNote">参数框可直接打字 · 描述里的数字会自动填进参数</span>
+      </div>
+      <div class="tune-note-ai" id="tuneNoteAi"></div>
+      <div class="tune-prev" id="tunePrev">修改上方参数，这里即时给出日线回测结果</div>
+      <div class="tune-note">参数可超出 AI 搜索网格（如周期日改成 60）；只在该标的日线上重算，结果会插回收益榜。</div>
+      <div class="tune-acts">
+        <button class="btn btn-cyan" id="tuneRun" type="button">▶ 按此参数回测并演练</button>
+        <button class="btn btn-ghost" id="tuneClose" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 策略详情弹窗 ===== -->
+<div id="stratMask">
+  <div id="stratBox" class="panel">
+    <div class="ph">
+      <span class="dot"></span>策略详情 · STRATEGY DETAIL
+      <span class="tag" id="stratTag">—</span>
+    </div>
+    <div class="sd-body" id="stratBody"></div>
+  </div>
+</div>
+
+<!-- ===== 题材挖掘弹窗 ===== -->
+<div id="themeMask">
+  <div id="themeBox" class="panel">
+    <div class="ph">
+      <span class="dot gold"></span>题材挖掘 · AI 机会挖掘
+      <span class="tag" id="themeTag">待扫描</span>
+    </div>
+    <div class="tm-body" id="themeBody">
+      <div class="tm-empty">全市场扫描 → 题材指数合成 → 题材 × K线共振 → 批量策略回测<br>点击下方「开始题材挖掘」</div>
+    </div>
+    <div class="tm-acts">
+      <button class="btn btn-gold" id="themeRun" type="button">⚡ 开始题材挖掘</button>
+      <button class="btn btn-ghost" id="themeClose" type="button">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== 专业量化弹窗 ===== -->
+<div id="proMask">
+  <div id="proBox" class="panel">
+    <div class="ph">
+      <span class="dot gold"></span>专业量化 · PRO QUANT
+      <span class="tag">QQ / 微信</span>
+    </div>
+    <div class="pro-body">
+      <div class="pro-hook">
+        <b>想体验专业量化？</b>
+        <span>扫码交流，免费体验专业量化。策略逻辑与回测代码全部开源，可自行核对。</span>
+      </div>
+      <div class="pro-qrrow">
+        <div class="pro-cell qr" id="proQrCell">
+          <img src="assets/wechat-qr.png" alt="QQ群二维码">
+          <span class="pro-tip">QQ扫码 · WGG股票量化VIP群</span>
+        </div>
+        <div class="pro-cell pro" id="proProCell">
+          <img src="assets/pro-software.jpg" alt="本人自制实战专业量化软件">
+          <span class="pro-tip">本人自制实战专业量化软件</span>
+        </div>
+      </div>
+      <a class="pro-link" href="https://b23.tv/bprFPZA" target="_blank" rel="noopener">B站看教学视频 →</a>
+      <div class="pro-trust">
+        <div><b>✓</b><span>开源代码可查，回测过程可复现</span></div>
+        <div><b>✓</b><span>可交流策略研究与回测方法（历史案例，仅供研究）</span></div>
+        <div><b>✓</b><span>如后续提供投顾类服务，由持牌方在合规前提下开展</span></div>
+      </div>
+      <div class="pro-risk">本项目为开源技术演示，不构成荐股；如需投顾类服务请核验对方持牌资质。历史回测不代表未来收益，市场有风险。</div>
+      <div class="pro-acts">
+        <button class="btn btn-cyan" id="proOk" type="button">开始使用 →</button>
+        <button class="btn btn-ghost" id="proClose" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+'use strict';
+
+/* ================= ② 基础工具层 ================= */
+
+const COL={
+  cyan:'#00e5ff', cyanRgb:'0,229,255',
+  pink:'#ff2fd6', pinkRgb:'255,47,214',
+  blue:'#4a7bff', blueRgb:'74,123,255',
+  purple:'#8a2bff', purpleRgb:'138,43,255',
+  green:'#00ff9d', greenRgb:'0,255,157',
+  red:'#ff3366', redRgb:'255,51,102',
+  gold:'#ffd60a', goldRgb:'255,214,10',
+  text2Rgb:'157,180,224'
+};
+
+const $ = id => document.getElementById(id);
+
+function esc(s){
+  return String(s==null?'':s).replace(/[&<>"']/g, c => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]));
+}
+function clamp(v,a,b){ return v<a?a:(v>b?b:v); }
+function f2(v){ return (v==null||!isFinite(v)) ? '—' : (Number(v)).toFixed(2); }
+function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
+
+/* 状态机 */
+const S = {
+  busy:false,
+  pool:[],        /* 入选池：[{sym,code,name,bars,score}] */
+  scan:[],        /* 全量扫描结果（含未入选），供股池面板展示 */
+  results:[],     /* 每只活跃股 × 每套模型的筛选后回测结果 */
+  rankList:[],    /* 兼容旧字段：等于 stratRank */
+  stratRank:[],   /* 10 套策略横评聚合结果（按可靠性降序），每项含有效期 */
+  best:null,      /* 全局最优 {info,model,params,result,life} */
+  bars:[],        /* 当前演练票日线 */
+  ind:null,       /* 当前演练票指标缓存 */
+  meta:null,
+  gateMap:null,
+  sim:null,
+  idx:0, last:0,
+  playing:false, raf:0, speed:14, acc:0, lastTs:0,
+  tradeCursor:0,
+  /* 题材挖掘 */
+  themeBusy:false,
+  themeRank:[],      /* 题材机会榜（按可能性降序） */
+  themeResults:[],   /* 题材 × 承接股 × 策略 的批量回测结果 */
+  _dailyKey:'',
+  _sigKey:'',
+  dm:{ lastSpawn:-1e9, lastText:'', lastAt:-1e9, tracks:[0,0,0,0] }
+};
+
+/* 交易/风控参数（简化：全部硬编码，不再暴露输入框） */
+const CFG = {
+  capital:200000,
+  basePct:30,
+  tPct:20,
+  tp:4,
+  sl:3,
+  comm:2.5/10000,
+  stamp:0.5/1000,
+  minFee:5,
+  transfer:0.00001,
+  slippage:0.5/1000,
+  gate:true
+};
+
+/* 一键控制台的自定义偏好：目标胜率 / 赔率 / 止盈止损 / 备注（0 或空 = 不限制） */
+const PREF = { winMin:0, payMin:0, tp:0, sl:0, note:'' };
+
+function readPref(){
+  const w = $('prefWin'), p = $('prefPay'), t = $('prefTp'), s = $('prefSl'), n = $('prefNote');
+  PREF.winMin = w ? clamp(parseFloat(w.value) || 0, 0, 100) : 0;
+  PREF.payMin = p ? Math.max(0, parseFloat(p.value) || 0) : 0;
+  PREF.tp = t ? Math.max(0, parseFloat(t.value) || 0) : 0;
+  PREF.sl = s ? Math.max(0, parseFloat(s.value) || 0) : 0;
+  PREF.note = n ? n.value.trim() : '';
+  return PREF;
+}
+
+function log(msg, cls){
+  const box = $('logOut');
+  if(!box) return;
+  const d = document.createElement('div');
+  const t = new Date().toTimeString().slice(0,8);
+  d.innerHTML = '<span class="t">'+t+'</span><span class="'+(cls||'')+'">'+esc(msg)+'</span>';
+  box.appendChild(d);
+  box.scrollTop = box.scrollHeight;
+  while(box.children.length > 180) box.removeChild(box.firstChild);
+}
+function setProg(p){
+  const el = $('progFill');
+  if(el) el.style.width = clamp(p,0,100) + '%';
+}
+
+/* ===== 视觉特效驱动：全屏闪光 / K线面板辉光 ===== */
+let _flashTimer = 0;
+let _shakeTimer = 0;
+function shakeApp(){
+  const app = $('app');
+  if(!app) return;
+  app.classList.remove('shake');
+  void app.offsetWidth;
+  app.classList.add('shake');
+  if(_shakeTimer) clearTimeout(_shakeTimer);
+  _shakeTimer = setTimeout(function(){ app.classList.remove('shake'); }, 430);
+}
+function flashFx(kind){
+  const el = $('flashFx');
+  if(!el) return;
+  el.className = '';
+  void el.offsetWidth;
+  el.className = 'go' + (kind ? ' ' + kind : '');
+  if(_flashTimer) clearTimeout(_flashTimer);
+  _flashTimer = setTimeout(function(){ el.className = ''; }, 720);
+  if(kind === 'mega') shakeApp();
+}
+function pulsePanel(on){
+  const el = $('kPanel');
+  if(!el) return;
+  if(on) el.classList.add('busy');
+  else el.classList.remove('busy');
+}
+
+/* JSONP 加载器：兼容新浪 var __CB__= 与纯 JSON */
+let _jpSeq = 0;
+function jsonp(url, timeout){
+  timeout = timeout || 15000;
+  return new Promise((resolve, reject) => {
+    const key = '__jp' + (++_jpSeq) + '_' + Date.now().toString(36);
+    const resKey = key + '_res';
+    let done = false;
+    const sc = document.createElement('script');
+    const cleanup = () => {
+      try{ delete window[key]; }catch(e){ window[key] = undefined; }
+      try{ delete window[resKey]; }catch(e){ window[resKey] = undefined; }
+      if(sc.parentNode) sc.parentNode.removeChild(sc);
+    };
+    const timer = setTimeout(() => {
+      if(done) return;
+      done = true; cleanup(); reject(new Error('请求超时'));
+    }, timeout);
+    window[key] = function(v){ window[resKey] = v; };
+    sc.onload = () => {
+      if(done) return;
+      done = true; clearTimeout(timer);
+      let out = window[resKey];
+      if(out === undefined) out = window[key];
+      cleanup();
+      if(out === undefined || out === null) reject(new Error('返回空数据'));
+      else resolve(out);
+    };
+    sc.onerror = () => {
+      if(done) return;
+      done = true; clearTimeout(timer); cleanup();
+      reject(new Error('网络错误'));
+    };
+    sc.src = url.replace('__CB__', key);
+    document.head.appendChild(sc);
+  });
+}
+
+/* 代码归一化：支持 600519 / sh600519 / sz000001 */
+function normCode(input){
+  const s = String(input||'').trim().toLowerCase().replace(/[^0-9a-z]/g,'');
+  let mkt = null, digits = '';
+  const m = s.match(/^(sh|sz|bj)(\d{6})$/);
+  if(m){ mkt = m[1]; digits = m[2]; }
+  else if(/^\d{6}$/.test(s)){ digits = s; }
+  else return null;
+  if(!mkt){
+    const c = digits[0];
+    if(c==='6'||c==='9'||c==='5') mkt = 'sh';
+    else if(c==='0'||c==='3'||c==='1'||c==='2') mkt = 'sz';
+    else if(c==='4'||c==='8') mkt = 'bj';
+    else mkt = 'sh';
+  }
+  return { sym:mkt+digits, code:digits, mkt };
+}
+
+/* 脱敏：只保留前 n-1 位，末位替换为 * */
+function maskSym(s){
+  const t = String(s==null ? '' : s).trim();
+  if(!t) return t;
+  return t.length <= 1 ? '*' : t.slice(0,-1) + '*';
+}
+
+/* ================= 指标层 ================= */
+
+function sma(a,n){
+  const r = new Array(a.length).fill(null);
+  let sum = 0;
+  for(let i=0;i<a.length;i++){
+    sum += a[i];
+    if(i >= n) sum -= a[i-n];
+    if(i >= n-1) r[i] = sum/n;
+  }
+  return r;
+}
+
+function stddev(a,n){
+  const r = new Array(a.length).fill(null);
+  for(let i=n-1;i<a.length;i++){
+    let m = 0;
+    for(let j=i-n+1;j<=i;j++) m += a[j];
+    m /= n;
+    let v = 0;
+    for(let j=i-n+1;j<=i;j++) v += (a[j]-m)*(a[j]-m);
+    r[i] = Math.sqrt(v/n);
+  }
+  return r;
+}
+
+function rsi(a,n){
+  const r = new Array(a.length).fill(null);
+  if(a.length < n+1) return r;
+  let gain = 0, loss = 0;
+  for(let i=1;i<=n;i++){
+    const d = a[i]-a[i-1];
+    if(d >= 0) gain += d; else loss -= d;
+  }
+  let ag = gain/n, al = loss/n;
+  r[n] = al === 0 ? 100 : 100 - 100/(1 + ag/al);
+  for(let i=n+1;i<a.length;i++){
+    const d = a[i]-a[i-1];
+    ag = (ag*(n-1) + (d>0?d:0))/n;
+    al = (al*(n-1) + (d<0?-d:0))/n;
+    r[i] = al === 0 ? 100 : 100 - 100/(1 + ag/al);
+  }
+  return r;
+}
+
+function rollingMax(a,n){
+  const r = new Array(a.length).fill(null);
+  for(let i=n-1;i<a.length;i++){
+    let m = -Infinity;
+    for(let j=i-n+1;j<=i;j++) if(a[j] > m) m = a[j];
+    r[i] = m;
+  }
+  return r;
+}
+
+function rollingMin(a,n){
+  const r = new Array(a.length).fill(null);
+  for(let i=n-1;i<a.length;i++){
+    let m = Infinity;
+    for(let j=i-n+1;j<=i;j++) if(a[j] < m) m = a[j];
+    r[i] = m;
+  }
+  return r;
+}
+
+function dayOpenMap(bars){
+  const map = {};
+  const out = new Array(bars.length).fill(null);
+  for(let i=0;i<bars.length;i++){
+    if(map[bars[i].day] === undefined) map[bars[i].day] = bars[i].o;
+    out[i] = map[bars[i].day];
+  }
+  return out;
+}
+
+/* 日线级别 VWAP 近似：典型价 (H+L+C)/3 */
+function intradayVwap(bars){
+  return bars.map(b => (b.h + b.l + b.c) / 3);
+}
+
+function baseIndicators(bars){
+  const c = bars.map(b=>b.c);
+  const v = bars.map(b=>b.v);
+  return {
+    c, v,
+    ma5: sma(c,5),
+    ma10: sma(c,10),
+    ma20: sma(c,20),
+    ma60: sma(c,60),
+    rsi14: rsi(c,14),
+    vwap: intradayVwap(bars),
+    volma5: sma(v,5),
+    volma20: sma(v,20),
+    hh20: rollingMax(c,20),
+    ll20: rollingMin(c,20),
+    hh10: rollingMax(c,10),
+    dayOpen: dayOpenMap(bars)
+  };
+}
+
+function cartesian(space){
+  const keys = Object.keys(space);
+  let out = [{}];
+  for(const k of keys){
+    const nxt = [];
+    for(const o of out){
+      for(const val of space[k]) nxt.push(Object.assign({}, o, { [k]: val }));
+    }
+    out = nxt;
+  }
+  return out;
+}
+
+function calcQty(cfg, price){
+  const px = price > 0 ? price : 10;
+  const lot = v => Math.floor(Math.max(0,v)/100)*100;
+  const rb = cfg.capital*cfg.basePct/100/px;
+  const rt = cfg.capital*cfg.tPct/100/px;
+  const baseQty = lot(rb);
+  const tQty = lot(rt);
+  return {
+    baseQty: baseQty || 100,
+    tQty: tQty || 100
+  };
+}
+
+/* ================= ③ 数据抓取层 ================= */
+
+function parseDailySina(arr){
+  if(!Array.isArray(arr)) return [];
+  const out = [];
+  for(const r of arr){
+    const day = String(r.day||'').slice(0,10);
+    const o = +r.open, h = +r.high, l = +r.low, c = +r.close, v = +r.volume;
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+    if(!isFinite(o) || !isFinite(c) || o <= 0 || c <= 0 || h <= 0 || l <= 0) continue;
+    out.push({
+      day, t:day+' 15:00', ts:Date.parse(day.replace(/-/g,'/')), hm:'15:00',
+      o, h:Math.max(h,o,c), l:Math.min(l,o,c), c,
+      v:isFinite(v)?v:0, a:isFinite(+r.amount)?+r.amount:0
+    });
+  }
+  return out;
+}
+
+function parseDailyTX(node){
+  if(!node) return [];
+  const arr = node.qfqday || node.day;
+  if(!Array.isArray(arr)) return [];
+  const out = [];
+  for(const p of arr){
+    const day = String(p[0]||'').slice(0,10);
+    const o = +p[1], c = +p[2], h = +p[3], l = +p[4], v = +p[5];
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(day)) continue;
+    if(!isFinite(o) || !isFinite(c) || o <= 0 || c <= 0) continue;
+    out.push({
+      day, t:day+' 15:00', ts:Date.parse(day.replace(/-/g,'/')), hm:'15:00',
+      o, h:Math.max(h,o,c), l:Math.min(l,o,c), c,
+      v:isFinite(v)?v:0, a:0
+    });
+  }
+  return out;
+}
+
+async function fetchDailySina(info, n){
+  const url = 'https://quotes.sina.cn/cn/api/jsonp.php/var%20__CB__=/CN_MarketDataService.getKLineData'
+    + '?symbol=' + info.sym
+    + '&scale=240&ma=no&datalen=' + clamp(n, 30, 1023);
+  return parseDailySina(await jsonp(url, 14000));
+}
+
+async function fetchDailyTX(info, n){
+  const url = 'https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param='
+    + info.sym + ',day,,,' + clamp(n, 30, 1023) + ',qfq&_var=__CB__';
+  const j = await jsonp(url, 14000);
+  return parseDailyTX(j && j.data && j.data[info.sym]);
+}
+
+async function fetchDailySafe(info, n){
+  let out = [];
+  try{ out = await fetchDailySina(info, n); }catch(e){ out = []; }
+  if(out.length < 20){
+    try{
+      const b = await fetchDailyTX(info, n);
+      if(b.length > out.length) out = b;
+    }catch(e){ out = out; }
+  }
+  out.sort((x,y)=>x.ts-y.ts);
+  const uniq = [];
+  for(let i=0;i<out.length;i++){
+    if(i === 0 || out[i].day !== out[i-1].day) uniq.push(out[i]);
+  }
+  return uniq;
+}
+
+/* ================= 日线强势闸门 ================= */
+
+function makeGateMap(bars){
+  const map = new Map();
+  if(!bars || bars.length < 12) return map;
+  const c = bars.map(b=>b.c);
+  const v = bars.map(b=>b.v);
+  const ma5 = sma(c,5);
+  const ma10 = sma(c,10);
+  const hh20 = rollingMax(c,20);
+  const vma5 = sma(v,5);
+  for(let i=0;i<bars.length;i++){
+    if(ma10[i] == null) continue;
+    const bull = c[i] >= ma5[i]*0.995 && ma5[i] >= ma10[i]*0.998;
+    const near = hh20[i] == null ? true : c[i] >= hh20[i]*0.955;
+    const volOk = vma5[i] == null ? true : v[i] >= vma5[i]*0.72;
+    const ok = bull && near && volOk;
+    let why = '日线多头·近高·量在';
+    if(!bull) why = '均线未多头';
+    else if(!near) why = '离20日高点过远';
+    else if(!volOk) why = '量能萎缩';
+    map.set(bars[i].day, { ok, why, bull, near, volOk });
+  }
+  return map;
+}
+
+function buildGateMap(bars){
+  const map = makeGateMap(bars);
+  S.gateMap = map;
+  return map;
+}
+
+function gateOf(day){
+  const m = S.gateMap;
+  if(!m || !m.size) return { ok:true, why:'无闸门' };
+  let hit = null;
+  for(const en of m){
+    const d = en[0];
+    if(d <= day){
+      if(!hit || d > hit.d) hit = { d, g:en[1] };
+    }else break;
+  }
+  return hit ? hit.g : { ok:true, why:'无闸门' };
+}
+
+/* ================= ④ 策略模型库 ================= */
+
+const MODELS = [
+  {
+    id:'first_board', name:'放量突破', cat:'突破',
+    desc:'放量突破近 N 日高点，捕捉放量启动',
+    space:{ n:[10,20,30], k:[1.5,2.0,2.5] },
+    ptext:p => '放量' + p.k.toFixed(1) + '×破' + p.n + '日高',
+    risk:(p,cfg) => ({ tp:cfg.tp*1.4, sl:cfg.sl*0.9 }),
+    init:(bars,p) => ({
+      hh: rollingMax(bars.map(b=>b.c), p.n),
+      vma: sma(bars.map(b=>b.v), 20)
+    }),
+    sig:(i,st,bars,p) => {
+      if(i < 1) return 0;
+      const hh = st.hh[i-1], vma = st.vma[i];
+      if(hh == null || !vma) return 0;
+      return (bars[i].c > hh && bars[i].v > vma*p.k) ? 1 : 0;
+    }
+  },
+  {
+    id:'second_board', name:'强势接力', cat:'接力',
+    desc:'前一日强势大涨，次日继续放量新高接力',
+    space:{ chg:[7,9], k:[1.2,1.6] },
+    ptext:p => '前日涨>' + p.chg + '%·量' + p.k.toFixed(1) + '×',
+    risk:(p,cfg) => ({ tp:cfg.tp*1.3, sl:cfg.sl }),
+    init:(bars) => ({ vma: sma(bars.map(b=>b.v), 20) }),
+    sig:(i,st,bars,p) => {
+      if(i < 2) return 0;
+      const a = bars[i-1], b = bars[i];
+      const chg = (a.c - a.o)/a.o*100;
+      if(chg < p.chg) return 0;
+      if(!st.vma[i]) return 0;
+      return (b.c > b.o && b.c >= a.c && b.v > st.vma[i]*p.k) ? 1 : 0;
+    }
+  },
+  {
+    id:'dragon', name:'龙头卡位', cat:'龙头',
+    desc:'创新高 + 均线多头 + 量能放大，锁定板块龙头',
+    space:{ n:[15,30,45] },
+    ptext:p => p.n + '日新高·均线多头',
+    risk:(p,cfg) => ({ tp:cfg.tp*1.5, sl:cfg.sl*0.9 }),
+    init:(bars,p) => ({ hh: rollingMax(bars.map(b=>b.c), p.n) }),
+    sig:(i,st,bars,p,cfg,ind) => {
+      if(i < 20) return 0;
+      const hh = st.hh[i-1], ma5 = ind.ma5[i], ma10 = ind.ma10[i];
+      if(hh == null || ma5 == null || ma10 == null) return 0;
+      if(!ind.volma20[i]) return 0;
+      return (ind.c[i] > hh && ma5 > ma10 && ind.v[i] > ind.volma20[i]*1.2) ? 1 : 0;
+    }
+  },
+  {
+    id:'weak_strong', name:'弱转强', cat:'反包',
+    desc:'前日明显走弱，今日放量反包昨日高点',
+    space:{ dn:[3,5] },
+    ptext:p => '前日跌>' + p.dn + '%·反包',
+    risk:(p,cfg) => ({ tp:cfg.tp*1.2, sl:cfg.sl*0.9 }),
+    init:(bars) => ({ vma: sma(bars.map(b=>b.v), 20) }),
+    sig:(i,st,bars,p) => {
+      if(i < 2) return 0;
+      const prev = bars[i-1], cur = bars[i];
+      const prevChg = (prev.c - prev.o)/prev.o*100;
+      if(prevChg > -p.dn) return 0;
+      if(cur.o > prev.c*1.01) return 0;
+      if(!st.vma[i]) return 0;
+      return (cur.c > prev.h && cur.c > cur.o && cur.v > st.vma[i]*1.2) ? 1 : 0;
+    }
+  },
+  {
+    id:'consensus', name:'分歧转一致', cat:'反包',
+    desc:'昨日长上影分歧，今日放量吃掉上影转一致',
+    space:{ k:[1.5,2.0] },
+    ptext:p => '长上影·次日量' + p.k.toFixed(1) + '×吃掉',
+    risk:(p,cfg) => ({ tp:cfg.tp*1.2, sl:cfg.sl }),
+    init:(bars) => ({ vma: sma(bars.map(b=>b.v), 20) }),
+    sig:(i,st,bars,p) => {
+      if(i < 2) return 0;
+      const prev = bars[i-1];
+      const upper = prev.h - Math.max(prev.o, prev.c);
+      const body = Math.abs(prev.c - prev.o) + 1e-9;
+      if(upper < body*0.8) return 0;
+      if(!st.vma[i]) return 0;
+      return (bars[i].c > prev.h && bars[i].v > st.vma[i]*p.k) ? 1 : 0;
+    }
+  },
+  {
+    id:'halfway', name:'半路抢筹', cat:'抢筹',
+    desc:'盘中放量长阳站上 5 日线，半路介入',
+    space:{ body:[2.5,4.0], k:[1.3,1.8] },
+    ptext:p => '实体>' + p.body + '%·量' + p.k.toFixed(1) + '×',
+    risk:(p,cfg) => ({ tp:cfg.tp, sl:cfg.sl }),
+    init:(bars) => ({ vma: sma(bars.map(b=>b.v), 20) }),
+    sig:(i,st,bars,p,cfg,ind) => {
+      if(i < 20) return 0;
+      const b = bars[i], ma5 = ind.ma5[i];
+      if(ma5 == null || !st.vma[i]) return 0;
+      const bodyPct = (b.c - b.o)/b.o*100;
+      return (bodyPct >= p.body && b.c > ma5 && b.v > st.vma[i]*p.k) ? 1 : 0;
+    }
+  },
+  {
+    id:'low_suck', name:'低吸回踩', cat:'低吸',
+    desc:'回踩 10 日线缩量收阳，低吸布局',
+    space:{ gap:[0.5,1.5] },
+    ptext:p => '贴10日线±' + p.gap + '%·缩量收阳',
+    risk:(p,cfg) => ({ tp:cfg.tp*0.9, sl:cfg.sl*0.8 }),
+    init:(bars,ind) => ({ vma5: sma(bars.map(b=>b.v), 5), vma20: sma(bars.map(b=>b.v), 20) }),
+    sig:(i,st,bars,p,cfg,ind) => {
+      if(i < 20) return 0;
+      const b = bars[i], ma10 = ind.ma10[i];
+      if(ma10 == null) return 0;
+      const dist = Math.abs(b.l - ma10)/ma10*100;
+      if(dist > p.gap) return 0;
+      if(!st.vma5[i] || !st.vma20[i]) return 0;
+      return (b.c > b.o && b.c >= ma10 && st.vma5[i] < st.vma20[i]*0.95) ? 1 : 0;
+    }
+  },
+  {
+    id:'accel', name:'加速突破', cat:'突破',
+    desc:'连续两日收阳且逐日放量，加速段介入',
+    space:{ k:[1.3,1.7] },
+    ptext:p => '二连阳·加速量' + p.k.toFixed(1) + '×',
+    risk:(p,cfg) => ({ tp:cfg.tp*1.2, sl:cfg.sl }),
+    init:(bars) => ({ vma: sma(bars.map(b=>b.v), 20) }),
+    sig:(i,st,bars,p) => {
+      if(i < 20) return 0;
+      const a = bars[i-1], b = bars[i];
+      if(!(a.c > a.o && b.c > b.o)) return 0;
+      if(b.c <= a.c) return 0;
+      if(!st.vma[i]) return 0;
+      return (b.v > a.v && b.v > st.vma[i]*p.k) ? 1 : 0;
+    }
+  },
+  {
+    id:'rebound', name:'超跌反弹', cat:'反转',
+    desc:'RSI 超卖后上穿阈值并收阳，博反弹',
+    space:{ th:[30,38] },
+    ptext:p => 'RSI上穿' + p.th + '·收阳',
+    risk:(p,cfg) => ({ tp:cfg.tp*0.9, sl:cfg.sl*0.9 }),
+    init:(bars,ind) => ({ rsi: ind.rsi14 }),
+    sig:(i,st,bars,p) => {
+      if(i < 20) return 0;
+      const r0 = st.rsi[i-1], r1 = st.rsi[i];
+      if(r0 == null || r1 == null) return 0;
+      return (r0 < 30 && r1 > p.th && bars[i].c > bars[i].o) ? 1 : 0;
+    }
+  },
+  {
+    id:'breakout_20', name:'平台突破', cat:'突破',
+    desc:'突破 N 日箱体上沿 + 放量确认',
+    space:{ n:[20,40], k:[1.2,1.6] },
+    ptext:p => '破' + p.n + '日箱体·量' + p.k.toFixed(1) + '×',
+    risk:(p,cfg) => ({ tp:cfg.tp*1.3, sl:cfg.sl }),
+    init:(bars,p) => ({
+      hh: rollingMax(bars.map(b=>b.c), p.n),
+      vma: sma(bars.map(b=>b.v), 20)
+    }),
+    sig:(i,st,bars,p) => {
+      if(i < 2) return 0;
+      const hh = st.hh[i-1];
+      if(hh == null || !st.vma[i]) return 0;
+      return (bars[i].c > hh && bars[i].v > st.vma[i]*p.k) ? 1 : 0;
+    }
+  }
+];
+
+/* ================= ⑤ 回测模拟引擎 ================= */
+
+function createSim(bars, model, p, cfg, opts){
+  cfg = cfg || CFG;
+  opts = opts || {};
+  const ind = baseIndicators(bars);
+  const startAt = Math.max(0, opts.startAt || 0);
+  const st = model.init ? (model.init(bars, p, cfg, ind) || {}) : {};
+
+  const baseRisk = model.risk ? model.risk(p, cfg) : { tp:cfg.tp, sl:cfg.sl };
+  /* 日线级别：分时级止盈止损阈值必须放大到日线幅度（至少 3%），
+     否则次日一个正常日内波动就会打穿，回测退化为"必亏" */
+  const risk = {
+    tp: Math.max(baseRisk.tp*5, 3),
+    sl: Math.max(baseRisk.sl*4, 3)
+  };
+
+  const q = calcQty(cfg, bars[0] ? bars[0].c : 0);
+  const baseQty = q.baseQty;
+  const gmap = opts.gateMap || S.gateMap;
+
+  /* 按当前标的自己的日线闸门取当日状态（不依赖全局 S.gateMap） */
+  function gateAt(day){
+    if(!gmap || !gmap.size) return { ok:true, why:'无闸门' };
+    let hit = null;
+    for(const en of gmap){
+      const d = en[0];
+      if(d <= day){
+        if(!hit || d > hit.d) hit = { d, g:en[1] };
+      }else break;
+    }
+    return hit ? hit.g : { ok:true, why:'无闸门' };
+  }
+  const buyFee  = amt => Math.max(amt*cfg.comm, cfg.minFee) + amt*cfg.transfer;
+  const sellFee = amt => Math.max(amt*cfg.comm, cfg.minFee) + amt*cfg.transfer + amt*cfg.stamp;
+  const slip = cfg.slippage || 0;
+  const buyPx  = c => c*(1+slip);
+  const sellPx = c => c*(1-slip);
+
+  const C = {
+    lot:null, trades:[], logs:[], cum:0, peak:0, maxDD:0,
+    fees:0, consecLoss:0, maxConsecLoss:0
+  };
+
+  function openLot(dir, price, i, why){
+    const px = buyPx(price);
+    const amt = px*baseQty;
+    const fee = buyFee(amt);
+    C.lot = { dir, entry:px, qty:baseQty, i, time:bars[i].t, fee, why };
+    C.fees += fee;
+    C.logs.push({ i, type:'open', price:px, time:bars[i].t, why });
+  }
+
+  function closeLot(price, i, why){
+    const L = C.lot;
+    if(!L) return;
+    const px = sellPx(price);
+    const amt = px*L.qty;
+    const fee = sellFee(amt);
+    const pnl = (px - L.entry)*L.qty - L.fee - fee;
+    const ret = pnl/(L.entry*L.qty)*100;
+    C.fees += fee;
+    C.cum += pnl;
+    C.trades.push({
+      dir:L.dir, entry:L.entry, exit:px, qty:L.qty, pnl, ret,
+      inTime:L.time, outTime:bars[i].t, inI:L.i, outI:i, minutes:i-L.i,
+      why, openWhy:L.why, fee:L.fee + fee
+    });
+    C.logs.push({ i, type:'close', price:px, time:bars[i].t, why, pnl });
+    C.lot = null;
+    if(pnl < 0){
+      C.consecLoss++;
+      if(C.consecLoss > C.maxConsecLoss) C.maxConsecLoss = C.consecLoss;
+    }else{
+      C.consecLoss = 0;
+    }
+  }
+
+  function step(i){
+    const b = bars[i];
+    const last = (i === bars.length-1);
+
+    /* ---- 持仓：日线 T+1 兑现 ---- */
+    if(C.lot && i > C.lot.i){
+      const L = C.lot;
+      let ex = null, why = '';
+      const tpPx = L.entry*(1 + risk.tp/100);
+      const slPx = L.entry*(1 - risk.sl/100);
+      if(b.o <= slPx){ ex = b.o; why = '低开止损'; }
+      else if(b.o >= tpPx){ ex = b.o; why = '高开兑现'; }
+      else if(b.l <= slPx){ ex = slPx; why = '盘中止损'; }
+      else if(b.h >= tpPx){ ex = tpPx; why = '盘中兑现'; }
+      if(ex == null){ ex = b.c; why = '次日兑现'; }
+      closeLot(ex, i, why);
+    }
+
+    /* ---- 开仓：信号日收盘价入场（必须在筛选日之后） ---- */
+    if(!C.lot && !last && i >= startAt){
+      const gate = cfg.gate ? gateAt(b.day) : { ok:true };
+      const s = gate.ok ? (model.sig(i, st, bars, p, cfg, ind, C) || 0) : 0;
+      if(s === 1) openLot(1, b.c, i, '信号入场');
+    }
+
+    /* ---- 权益与回撤 ---- */
+    const float = C.lot ? (b.c - C.lot.entry)*C.lot.qty : 0;
+    const eq = C.cum + float;
+    if(eq > C.peak) C.peak = eq;
+    const dd = C.peak - eq;
+    if(dd > C.maxDD) C.maxDD = dd;
+  }
+
+  function summary(){
+    const T = C.trades;
+    const n = T.length;
+    let winN = 0, lossN = 0, sumWin = 0, sumLoss = 0;
+    for(const t of T){
+      if(t.pnl >= 0){ winN++; sumWin += t.pnl; }
+      else { lossN++; sumLoss += Math.abs(t.pnl); }
+    }
+    const total = T.reduce((s,t)=>s+t.pnl, 0);
+    const totalPct = total / cfg.capital * 100;
+    const winRate = n ? winN/n*100 : 0;
+    const avgWin = winN ? sumWin/winN : 0;
+    const avgLoss = lossN ? sumLoss/lossN : 0;
+    const payoff = avgLoss > 0 ? avgWin/avgLoss : (avgWin > 0 ? 99 : 0);
+    const profitFactor = sumLoss > 0 ? sumWin/sumLoss : (sumWin > 0 ? 99 : 0);
+    const days = new Set(bars.map(b=>b.day)).size || 1;
+    const perDay = total / days;
+    return {
+      n, winN, lossN, winRate, payoff, profitFactor,
+      total, totalPct, avgWin, avgLoss,
+      maxDD: C.maxDD, maxDDPct: Math.min(100, C.maxDD / (cfg.capital + Math.max(0, C.peak)) * 100),
+      perDay, days, fees: C.fees, maxConsecLoss: C.maxConsecLoss,
+      baseQty, trades: T
+    };
+  }
+
+  return {
+    model, params:p, state:C, ind, risk,
+    step,
+    run(){
+      if(!bars.length) return summary();
+      for(let i=0;i<bars.length;i++) step(i);
+      if(C.lot) closeLot(bars[bars.length-1].c, bars.length-1, '回测结束平仓');
+      return summary();
+    },
+    summary
+  };
+}
+
+/* 策略有效期：从筛选日之后首次入场起，该策略还能保持有效的连续交易日数
+   失效判据：连续 4 笔亏损，或最近 10 笔滚动净收益转负
+   trades 的 inI/outI 是切片坐标，warmStart 用于还原到原始 bars 坐标 */
+function strategyLife(trades, bars, warmStart, cut){
+  const T = (trades || []).slice();
+  if(!T.length){
+    return { days:0, ok:false, reason:'筛选后无信号', startDay:'', endDay:'', n:0 };
+  }
+  let failAt = -1, reason = '', run = 0;
+  const win = [];
+  for(let k=0;k<T.length;k++){
+    const t = T[k];
+    win.push(t.pnl);
+    if(win.length > 10) win.shift();
+    if(t.pnl < 0) run++; else run = 0;
+    if(k >= 3 && run >= 4){ failAt = t.outI; reason = '连续 4 笔亏损'; break; }
+    if(k >= 7){
+      let s = 0;
+      for(let j=0;j<win.length;j++) s += win[j];
+      if(s <= 0){ failAt = t.outI; reason = '最近 10 笔转为净亏'; break; }
+    }
+  }
+  const startAbs = warmStart + T[0].inI;
+  const endAbs = warmStart + (failAt > 0 ? failAt : T[T.length-1].outI);
+  const days = Math.max(0, endAbs - startAbs);
+  const d0 = bars[startAbs] ? bars[startAbs].day : '';
+  const d1 = bars[endAbs] ? bars[endAbs].day : '';
+  return {
+    days: days,
+    ok: failAt < 0,
+    reason: failAt < 0 ? '窗口内持续有效' : reason,
+    startDay: d0,
+    endDay: d1,
+    n: T.length
+  };
+}
+
+/* 稳健综合评分：净收益 × 样本量置信度 × 收益回撤因子 × 胜率/盈亏比稳定因子 */
+function robustScore(r){
+  if(!r || r.n < 1) return -Infinity;
+  const conf = r.n>=15?1 : r.n>=10?0.9 : r.n>=5?0.75 : r.n>=2?0.55 : 0.3;
+  const rdd = r.maxDD > 0 ? Math.min(1, Math.abs(r.total)/r.maxDD) : 1;
+  const wr = clamp(r.winRate/50, 0.5, 1.2);
+  const pf = 0.4 + clamp(r.profitFactor, 0, 2.5)/2.5;
+  return r.total * conf * (0.6 + 0.4*rdd) * wr * pf;
+}
+
+/* 网格寻优：只在筛选日之后的数据上回测（开仓日 >= cut，绝不使用未来数据）
+   前 60% 寻优 / 后 40% 样本外，最后用全窗口给展示与有效期
+   所有交易索引都是原始 bars 的绝对坐标，方便演练与图表对齐 */
+function runModelGrid(model, cfg, barsArg, opts){
+  opts = opts || {};
+  const B = barsArg || S.bars;
+  if(!B || B.length < 80) return null;
+  const cut = Math.max(0, Math.min(B.length - 30, opts.cut == null ? screenCut(B) : opts.cut));
+  const gmap = makeGateMap(B);
+  const combos = cartesian(model.space);
+  const postLen = B.length - cut;
+  const trainEnd = postLen >= 150 ? cut + Math.floor(postLen * 0.6) : B.length;
+
+  let bestP = null, bestSc = -Infinity, trainBest = null;
+  for(const p of combos){
+    let rt = null;
+    try{ rt = createSim(B.slice(0, trainEnd), model, p, cfg, { startAt:cut, gateMap:gmap }).run(); }
+    catch(e){ rt = null; }
+    if(!rt) continue;
+    const sc = robustScore(rt);
+    if(sc > bestSc){ bestSc = sc; bestP = p; trainBest = rt; }
+  }
+  if(!bestP) return null;
+
+  /* 样本外：用寻优段之后的 40% 验证 */
+  let oosBest = null;
+  if(trainEnd < B.length){
+    try{
+      oosBest = createSim(B, model, bestP, cfg, { startAt:trainEnd, gateMap:gmap }).run();
+    }catch(e){ oosBest = null; }
+  }
+
+  let rFull = null;
+  try{ rFull = createSim(B, model, bestP, cfg, { startAt:cut, gateMap:gmap }).run(); }
+  catch(e){ return null; }
+
+  rFull._model = model;
+  rFull.params = bestP;
+  rFull.variants = combos.length;
+  rFull.cut = cut;
+  rFull.warmStart = 0;
+  rFull.window = { start:cut, end:B.length-1, days:Math.max(0, B.length-cut) };
+  rFull.oos = oosBest
+    ? { split:true, trainNet:trainBest.total, testNet:oosBest.total, testN:oosBest.n }
+    : { split:false, trainNet:trainBest.total, testNet:0, testN:0 };
+
+  const oosNet = oosBest ? oosBest.total : (trainBest.total * 0.85);
+  const baseN = oosBest ? oosBest.n : trainBest.n;
+  const conf = baseN>=15?1 : baseN>=10?0.9 : baseN>=5?0.75 : baseN>=2?0.55 : 0.3;
+  rFull.score = oosNet * conf;
+  rFull.life = strategyLife(rFull.trades, B, 0, cut);
+  return rFull;
+}
+
+/* ================= ⑥ 图表渲染（50 根跟随） ================= */
+
+let chart = null, chartInited = false;
+
+function initChart(){
+  if(typeof echarts === 'undefined'){ log('⚠ 图表库加载失败', 'er'); return false; }
+  if(chartInited){ if(chart) chart.resize(); return true; }
+  const el = $('kBox');
+  if(!el || !el.clientWidth){ setTimeout(initChart, 80); return false; }
+  chart = echarts.init(el, null, { devicePixelRatio: window.devicePixelRatio || 1 });
+  chartInited = true;
+  window.addEventListener('resize', function(){ if(chart) chart.resize(); });
+  drawIdleChart();
+  return true;
+}
+
+/* 空状态：未生成数据时给 K 线面板一个占位提示，避免大片空白 */
+function drawIdleChart(){
+  if(!chart) return;
+  chart.setOption({
+    animation:false,
+    backgroundColor:'transparent',
+    title:{
+      text:'等待生成',
+      subtext:'点击右侧「一键生成并演练」',
+      left:'center',top:'42%',
+      textStyle:{ color:'#5a6c96',fontSize:15,fontFamily:'Orbitron, Microsoft YaHei',fontWeight:700 },
+      subtextStyle:{ color:'#3f4d70',fontSize:10,fontFamily:'Microsoft YaHei' }
+    }
+  }, { notMerge:true });
+}
+
+function drawDailyChart(){
+  if(!chart) return;
+  const d = S.bars;
+  if(!d || !d.length) return;
+
+  const total = d.length;
+  const curAll = clamp(S.idx, 0, total-1);
+  const following = (S.playing || S.idx > 0);
+
+  /* 跟随演练：同时显示约 50 根 K 线，右侧留 8 格余量；走满后整体滚动 */
+  const W = 58, LEAD = 49;
+  let start, end;
+  if(following){
+    start = Math.max(0, curAll - LEAD);
+    end = start + W - 1;          /* 恒定 58 格：50 根实心 + 右侧 8 格余量（越界用空白占位） */
+  }else{
+    end = total - 1;
+    start = Math.max(0, end - W + 1);
+  }
+  const lastShow = following ? curAll : end;
+
+  const cArr = d.map(function(b){ return b.c; });
+  const m5 = sma(cArr, 5);
+  const m10 = sma(cArr, 10);
+
+  const cats = [], k = [], ma5 = [], ma10 = [], barArr = [];
+  for(let i=start;i<=end;i++){
+    if(i > lastShow || i >= total){
+      cats.push('');
+      k.push('-');
+      ma5.push('-');
+      ma10.push('-');
+      barArr.push(null);
+    }else{
+      const b = d[i];
+      cats.push(String(b.day).slice(5));
+      k.push([+b.o, +b.c, +b.l, +b.h]);
+      ma5.push(m5[i] == null ? '-' : +m5[i].toFixed(2));
+      ma10.push(m10[i] == null ? '-' : +m10[i].toFixed(2));
+      barArr.push(b);
+    }
+  }
+
+  const curIdx = (curAll >= start && curAll <= end) ? curAll - start : -1;
+
+  const name = S.meta ? S.meta.name : '';
+  const code = S.meta ? S.meta.code : '';
+  const tag = $('kTag');
+  if(tag){
+    const parts = [];
+    const shown = maskSym(name || code || '—');
+    parts.push(esc(shown));
+    if(name && code && maskSym(name) !== maskSym(code)) parts.push(esc(maskSym(code)));
+    const prog = following
+      ? '已演练 <b style="color:var(--cyan)">' + (curAll+1) + '</b>/' + total + ' 日'
+      : '近 ' + (end-start+1) + ' 日';
+    tag.innerHTML = parts.join(' ') + ' · ' + prog;
+  }
+
+  const bestName = S.best && S.best.model ? S.best.model.name : '';
+  const key = [code, total, start, end, curAll, following?1:0, bestName].join('|');
+  if(S._dailyKey === key) return;
+  S._dailyKey = key;
+
+  /* 买卖点：把当前策略已演练到的成交画到 K 线上（B=买 / S=卖），随进度逐笔出现 */
+  const mData = [];
+  const trades = (S.best && S.best.result && S.best.result.trades) ? S.best.result.trades : [];
+  for(let ti=0; ti<trades.length; ti++){
+    const t = trades[ti];
+    if(t.inI >= start && t.inI <= end && t.inI <= lastShow){
+      const bp = t.inI - start;
+      if(barArr[bp]){
+        mData.push({
+          coord:[cats[bp], +barArr[bp].l],
+          symbol:'circle', symbolSize:14, symbolOffset:[0,13],
+          itemStyle:{
+            color:COL.green, borderColor:'rgba(3,10,16,.85)', borderWidth:1.5,
+            shadowBlur:10, shadowColor:'rgba(' + COL.greenRgb + ',.85)'
+          },
+          label:{ show:true, position:'inside', formatter:'B', color:'#04120c',
+            fontSize:9, fontWeight:'bold', fontFamily:'Orbitron' }
+        });
+      }
+    }
+    if(t.outI >= start && t.outI <= end && t.outI <= lastShow){
+      const sp = t.outI - start;
+      if(barArr[sp]){
+        mData.push({
+          coord:[cats[sp], +barArr[sp].h],
+          symbol:'circle', symbolSize:14, symbolOffset:[0,-13],
+          itemStyle:{
+            color:COL.red, borderColor:'rgba(3,10,16,.85)', borderWidth:1.5,
+            shadowBlur:10, shadowColor:'rgba(' + COL.redRgb + ',.85)'
+          },
+          label:{ show:true, position:'inside', formatter:'S', color:'#1a0507',
+            fontSize:9, fontWeight:'bold', fontFamily:'Orbitron' }
+        });
+      }
+    }
+  }
+
+  const curBar = (curIdx >= 0 && barArr[curIdx]) ? barArr[curIdx] : null;
+  if(curBar){
+    mData.push({
+      coord:[cats[curIdx], +curBar.h],
+      symbol:'pin', symbolSize:20,
+      itemStyle:{
+        color:'rgba(' + COL.cyanRgb + ',.55)',
+        borderColor:COL.cyan, borderWidth:1,
+        shadowBlur:14, shadowColor:'rgba(' + COL.cyanRgb + ',.85)'
+      }
+    });
+    mData.push({
+      coord:[cats[curIdx], +curBar.c],
+      symbol:'circle', symbolSize:8,
+      itemStyle:{
+        color:COL.green,
+        shadowBlur:18, shadowColor:'rgba(' + COL.greenRgb + ',.95)'
+      },
+      label:{
+        show:true, position:'right', distance:6,
+        formatter: function(){ return (+curBar.c).toFixed(2); },
+        color:COL.green, fontSize:10, fontFamily:'Orbitron'
+      }
+    });
+  }
+  const markPoint = mData.length ? { silent:true, label:{ show:false }, data:mData } : undefined;
+
+  /* 当前收盘价水平辅助线（随演练移动） */
+  const markLine = curBar
+    ? {
+        silent:true, symbol:'none',
+        lineStyle:{ color:'rgba(' + COL.cyanRgb + ',.42)', type:'dashed', width:1 },
+        label:{ show:false },
+        data:[{ yAxis:+curBar.c }]
+      }
+    : undefined;
+
+  chart.setOption({
+    animation:false,
+    backgroundColor:'transparent',
+    title:{ show:false },
+    tooltip:{
+      trigger:'axis',
+      axisPointer:{ type:'cross', lineStyle:{ color:'rgba(' + COL.cyanRgb + ',.3)' } },
+      backgroundColor:'rgba(5,8,20,.92)',
+      borderColor:'rgba(' + COL.cyanRgb + ',.3)',
+      textStyle:{ color:'#e8f0ff', fontSize:11 }
+    },
+    grid:{ left:56, right:16, top:22, bottom:20 },
+    xAxis:{
+      type:'category',
+      data:cats,
+      axisLine:{ lineStyle:{ color:'rgba(' + COL.text2Rgb + ',.2)' } },
+      axisLabel:{ color:'#5a6c96', fontSize:10 },
+      axisTick:{ show:false },
+      splitLine:{ show:false }
+    },
+    yAxis:{
+      scale:true,
+      position:'right',
+      axisLine:{ show:false },
+      axisLabel:{ color:'#5a6c96', fontSize:10 },
+      splitLine:{ lineStyle:{ color:'rgba(255,255,255,.04)' } }
+    },
+    dataZoom:[{ type:'inside', xAxisIndex:[0], startValue:0, endValue:Math.max(0, cats.length-1) }],
+    series:[
+      {
+        name:'日K',
+        type:'candlestick',
+        data:k,
+        barWidth:'58%',
+        itemStyle:{
+          color:COL.green, color0:COL.red,
+          borderColor:COL.green, borderColor0:COL.red,
+          shadowBlur:6, shadowColor:'rgba(' + COL.cyanRgb + ',.22)'
+        },
+        emphasis:{ itemStyle:{ shadowBlur:16, shadowColor:'rgba(' + COL.cyanRgb + ',.6)' } },
+        markPoint: markPoint,
+        markLine: markLine
+      },
+      {
+        name:'MA5', type:'line', data:ma5, symbol:'none',
+        lineStyle:{ width:1, color:COL.gold, opacity:.9 }
+      },
+      {
+        name:'MA10', type:'line', data:ma10, symbol:'none',
+        lineStyle:{ width:1, color:COL.cyan, opacity:.85 }
+      }
+    ]
+  }, { notMerge:false, lazyUpdate:true, silent:true });
+}
+
+function updateKInfo(){
+  const el = $('kInfo');
+  if(!el) return;
+  const d = S.bars;
+  const i = S.idx;
+  if(!d || !d.length || i < 0 || i >= d.length){
+    el.classList.remove('on');
+    return;
+  }
+  const b = d[i];
+  const prev = i > 0 ? d[i-1].c : b.o;
+  const chg = prev > 0 ? (b.c - prev)/prev*100 : 0;
+  el.classList.add('on');
+  el.innerHTML =
+    '<span>' + b.day + '</span>'
+    + '<span>开 ' + f2(b.o) + '</span>'
+    + '<span>高 ' + f2(b.h) + '</span>'
+    + '<span>低 ' + f2(b.l) + '</span>'
+    + '<span>收 <b>' + f2(b.c) + '</b></span>'
+    + '<span class="' + (chg>=0?'up':'dn') + '">' + (chg>=0?'+':'') + chg.toFixed(2) + '%</span>';
+}
+
+/* ================= 弹幕（节流 + 分级炫光） ================= */
+
+const DM_TRACKS = 6;
+const DM_MIN_GAP = 170;
+const DM_MAX_LIVE = 12;
+
+function spawnDanmaku(text, cls, tier){
+  const layer = $('dmLayer');
+  if(!layer) return;
+  const now = performance.now();
+  if(text === S.dm.lastText && now - S.dm.lastAt < 900) return;
+  if(now - S.dm.lastSpawn < DM_MIN_GAP) return;
+  if(layer.children.length >= DM_MAX_LIVE) return;
+
+  S.dm.lastSpawn = now;
+  S.dm.lastText = text;
+  S.dm.lastAt = now;
+
+  const el = document.createElement('div');
+  el.className = 'dm' + (cls ? ' ' + cls : '') + (tier ? ' ' + tier : '');
+  el.textContent = text;
+  const ti = Math.floor(Math.random()*DM_TRACKS);
+  el.style.top = (6 + ti*(56/DM_TRACKS)).toFixed(1) + '%';
+  const dur = 6 + Math.random()*2;
+  el.style.animationDuration = dur.toFixed(2) + 's';
+  layer.appendChild(el);
+  setTimeout(function(){
+    if(el.parentNode) el.parentNode.removeChild(el);
+  }, (dur + 0.3)*1000);
+}
+
+/* ================= 指标 / 交易列表渲染 ================= */
+
+/* 数值滚动：把形如 +12.34% / 3.12 / 45 日 的文本做 count-up */
+function parseMetric(t){
+  const s = String(t == null ? '' : t);
+  const m = s.match(/^([+\-]?)(\d+(?:\.\d+)?)(.*)$/);
+  if(!m) return null;
+  const num = parseFloat(m[2]);
+  if(!isFinite(num)) return null;
+  const dec = (m[2].indexOf('.') >= 0) ? m[2].split('.')[1].length : 0;
+  return { num: m[1] === '-' ? -num : num, dec:dec, suffix:m[3], plus:m[1] === '+' };
+}
+const _metricTween = {};
+function tweenMetric(el, from, to, finalTxt, meta){
+  const key = el.id || 'mv';
+  if(_metricTween[key]){ clearInterval(_metricTween[key]); _metricTween[key] = 0; }
+  const t0 = performance.now(), D = 640;
+  const plusSign = finalTxt.charAt(0) === '+';
+  function fmt(v){
+    const s = meta.dec ? Math.abs(v).toFixed(meta.dec) : String(Math.round(Math.abs(v)));
+    const sg = v < 0 ? '-' : (plusSign ? '+' : '');
+    return sg + s + meta.suffix;
+  }
+  el.textContent = fmt(from);
+  _metricTween[key] = setInterval(function(){
+    const k = Math.min(1, (performance.now() - t0) / D);
+    const e = 1 - Math.pow(1 - k, 3);
+    el.textContent = fmt(from + (to - from) * e);
+    if(k >= 1){
+      clearInterval(_metricTween[key]);
+      _metricTween[key] = 0;
+      el.textContent = finalTxt;
+    }
+  }, 28);
+}
+
+function setMetric(id, txt, cls){
+  const el = $(id);
+  if(!el) return;
+  const prev = el.dataset.v;
+  const changed = (prev !== undefined && prev !== txt && txt !== '—');
+  el.dataset.v = txt;
+  el.className = 'mv' + (cls ? ' ' + cls : '');
+  let tweened = false;
+  if(changed){
+    const a = parseMetric(prev), b = parseMetric(txt);
+    if(a && b && a.suffix === b.suffix){
+      tweenMetric(el, a.num, b.num, txt, b);
+      tweened = true;
+    }
+  }
+  if(!tweened){
+    if(_metricTween[id]){ clearInterval(_metricTween[id]); _metricTween[id] = 0; }
+    el.textContent = txt;
+  }
+  if(changed){
+    const ft = cls === 'up' ? 'flash-up'
+      : (cls === 'dn' ? 'flash-dn'
+      : (cls === 'hl' ? 'flash-hl' : ''));
+    if(ft){
+      void el.offsetWidth;
+      el.classList.add(ft);
+      setTimeout(function(){ el.classList.remove(ft); }, 700);
+    }
+  }
+}
+
+function renderMetrics(r){
+  if(!r){
+    setMetric('mRet','—');
+    setMetric('mWin','—');
+    setMetric('mPay','—');
+    setMetric('mN','—');
+    setMetric('mDD','—');
+    setMetric('mDay','—');
+    setMetric('mLoss','—');
+    setMetric('mLife','—');
+    setMetric('mModel','—','sm hl');
+    const mt = $('mTag');
+    if(mt) mt.textContent = '—';
+    return;
+  }
+  setMetric('mRet', (r.total>=0?'+':'') + f2(r.totalPct) + '%', r.total>=0?'up':'dn');
+  setMetric('mWin', f2(r.winRate) + '%', r.winRate>=50?'up':'dn');
+  setMetric('mPay', f2(r.payoff), r.payoff>=1.5?'up':'');
+  setMetric('mN', String(r.n), '');
+  setMetric('mDD', '-' + f2(r.maxDDPct) + '%', 'dn');
+  setMetric('mDay', (r.perDay>=0?'+':'') + Math.round(r.perDay) + ' 元', r.perDay>=0?'up':'dn');
+  setMetric('mLoss', String(r.maxConsecLoss), '');
+  const lf = r.life;
+  if(lf && lf.n){
+    setMetric('mLife', (lf.ok ? '≥' : '') + Math.round(lf.days) + ' 日',
+      lf.ok ? 'up' : (lf.days >= 25 ? '' : 'dn'));
+  }else{
+    setMetric('mLife', '—');
+  }
+
+  const mm = $('mModel');
+  const model = r._model || (S.best ? S.best.model : null);
+  if(mm) mm.textContent = model ? model.name : '—';
+
+  const mt = $('mTag');
+  if(mt){
+    if(model && r.params && model.ptext){
+      mt.textContent = model.ptext(r.params);
+    }else{
+      mt.textContent = '—';
+    }
+  }
+}
+
+/* 新兑现的交易行做一次入场动画（只在行数增长时触发） */
+let _trShown = 0;
+function renderTrades(list){
+  const box = $('tradeList');
+  if(!box) return;
+  const tag = $('tTag');
+  if(!list || !list.length){
+    _trShown = 0;
+    box.innerHTML = '<div class="tr-empty" id="trEmpty">暂无交易</div>';
+    if(tag) tag.textContent = '0 笔';
+    return;
+  }
+  const grow = list.length > _trShown;
+  let html = '';
+  for(let i=0;i<list.length;i++){
+    const t = list[i];
+    const dt = String(t.outTime || '').slice(5, 10);
+    html += '<div class="tr-row' + (grow && i === list.length-1 ? ' new' : '') + '">'
+      + '<span class="tr-i">#' + (i+1) + '</span>'
+      + '<span class="tr-why">' + esc(t.why) + ' · ' + esc(dt) + '</span>'
+      + '<span class="tr-ret ' + (t.pnl>=0?'up':'dn') + '">'
+      + (t.ret>=0?'+':'') + f2(t.ret) + '%</span>'
+      + '</div>';
+  }
+  box.innerHTML = html;
+  _trShown = list.length;
+  if(tag) tag.textContent = list.length + ' 笔';
+}
+
+/* 演练中只展示已兑现的交易，避免剧透 */
+function renderRevealedTrades(){
+  if(!S.sim) return;
+  const all = S.best ? S.best.result.trades : S.sim.state.trades;
+  const shown = [];
+  for(let i=0;i<all.length;i++){
+    if(all[i].outI <= S.idx) shown.push(all[i]);
+  }
+  renderTrades(shown);
+}
+
+/* ================= 扩展面板渲染（股池 / 排行 / 信号 / 闸门） ================= */
+
+/* 最近一日涨跌幅 */
+function lastChg(bars){
+  const n = bars ? bars.length : 0;
+  if(n < 2) return 0;
+  const a = bars[n-2].c, b = bars[n-1].c;
+  return a ? (b/a - 1)*100 : 0;
+}
+
+/* 轻量闸门（不改动全局 gateMap，用于股池批量判断） */
+function quickGate(bars){
+  const n = bars ? bars.length : 0;
+  if(n < 25) return { ok:false, bull:false, near:false, volOk:false };
+  const c = bars.map(function(b){ return b.c; });
+  const v = bars.map(function(b){ return b.v; });
+  const ma5 = sma(c,5), ma10 = sma(c,10);
+  const hh20 = rollingMax(c,20), vma5 = sma(v,5);
+  const i = n-1;
+  const bull = ma5[i] != null && ma10[i] != null && c[i] >= ma5[i]*0.995 && ma5[i] >= ma10[i]*0.998;
+  const near = hh20[i] == null ? true : c[i] >= hh20[i]*0.955;
+  const volOk = vma5[i] == null ? true : v[i] >= vma5[i]*0.72;
+  return { ok:bull && near && volOk, bull, near, volOk };
+}
+
+/* 强势股池：全量扫描结果 + 入选标记 + 强度条 */
+let _poolShown = 0;
+function renderPool(){
+  const box = $('poolList');
+  if(!box) return;
+  const tag = $('pTag');
+  const list = (S.scan && S.scan.length) ? S.scan : (S.pool || []);
+  if(!list.length){
+    box.innerHTML = '<div class="pool-empty">暂无候选 · 点击一键生成</div>';
+    if(tag) tag.textContent = '待扫描';
+    const hp0 = $('hdPool');
+    if(hp0) hp0.textContent = '—';
+    _poolShown = 0;
+    return;
+  }
+  const wasEmpty = _poolShown === 0;
+  const pick = {};
+  for(let i=0;i<S.pool.length;i++) pick[S.pool[i].code] = 1;
+  let maxSc = 1, minSc = 0;
+  for(let i=0;i<list.length;i++){
+    if(i === 0){ maxSc = list[0].score; minSc = list[0].score; }
+    if(list[i].score > maxSc) maxSc = list[i].score;
+    if(list[i].score < minSc) minSc = list[i].score;
+  }
+  const span = Math.max(1, maxSc - minSc);
+  const show = list.slice(0, 30);
+  let html = '';
+  for(let i=0;i<show.length;i++){
+    const it = show[i];
+    const w = Math.round(clamp((it.score - minSc)/span*100, 8, 100));
+    const chg = lastChg(it.bars);
+    const qg = quickGate(it.bars);
+    const inPool = !!pick[it.code];
+    html += '<div class="pool-row' + (inPool ? ' in' : '') + '">'
+      + '<span class="pool-n">' + String(i+1).padStart(2,'0') + '</span>'
+      + '<span class="pool-name">' + esc(maskSym(it.name || it.code)) + '</span>'
+      + '<span class="pool-bar"><i style="width:' + w + '%"></i></span>'
+      + '<span class="pool-sc">' + f2(it.score) + '</span>'
+      + '<span class="pool-chg ' + (chg>=0?'up':'dn') + '">' + (chg>=0?'+':'') + f2(chg) + '%</span>'
+      + '<span class="pool-chip ' + (inPool?'ok':'no') + '">' + (inPool ? '入选' : (qg.bull ? '多头' : '偏弱')) + '</span>'
+      + '</div>';
+  }
+  box.innerHTML = html;
+  _poolShown = show.length;
+  if(wasEmpty){
+    box.classList.remove('stagger');
+    void box.offsetWidth;
+    box.classList.add('stagger');
+    setTimeout(function(){ box.classList.remove('stagger'); }, 900);
+  }
+  if(tag) tag.textContent = '候选 ' + list.length + ' · 入选 ' + S.pool.length;
+  const hp = $('hdPool');
+  if(hp) hp.textContent = S.pool.length + '/' + list.length;
+}
+
+/* AI 策略横评榜：10 套策略在同一批活跃股上的综合表现 + 有效期，点击任意行用该策略重演 */
+let _rankShown = 0;
+function renderRank(){
+  const box = $('rankList');
+  if(!box) return;
+  const tag = $('rTag');
+  const hs = $('hdStrat');
+  const list = S.stratRank || [];
+  if(!list.length){
+    box.innerHTML = '<div class="rank-empty">AI 尚未生成策略 · 点击一键生成</div>';
+    if(tag) tag.textContent = '0 套';
+    if(hs) hs.textContent = '—';
+    S.rankList = [];
+    _rankShown = 0;
+    return;
+  }
+  const wasEmpty = _rankShown === 0;
+  S.rankList = list;
+  let html = '';
+  for(let i=0;i<list.length;i++){
+    const g = list[i];
+    const isLive = !!(S.best && g.items && g.items.indexOf(S.best) >= 0);
+    const tagTxt = g.empty ? '无信号' : (g.tag === 'ok' ? '长效' : g.tag === 'mid' ? '中期' : '短效');
+    const note = g.empty ? '池内无有效信号'
+      : (esc(g.model.cat || '') + ' · 最优 ' + esc(maskSym(g.best.info.name || g.best.info.code)));
+    html += '<div class="rank-row' + (isLive ? ' best' : '') + '" data-i="' + i + '">'
+      + '<div class="rk-top">'
+      + '<span class="rank-n">' + String(i+1).padStart(2,'0') + '</span>'
+      + '<span class="rank-model">' + esc(g.model.name) + '</span>'
+      + '<span class="rank-sym">' + note + '</span>'
+      + '<span class="rank-ret ' + (g.avgRet>=0?'up':'dn') + '">'
+      + (g.avgRet>=0?'+':'') + f2(g.avgRet) + '%</span>'
+      + (isLive ? '<span class="rank-live">演示中</span>' : '<span class="rank-btn">' + (g.empty ? '—' : '详情') + '</span>')
+      + '</div>'
+      + '<div class="rk-sub">'
+      + '<span class="rank-valid ' + g.tag + '">' + tagTxt
+      + (g.empty ? '' : ' · ' + Math.round(g.medLife) + ' 日') + '</span>'
+      + '<span class="rk-meta">' + (g.empty ? '等待更多数据' : ('胜 ' + f2(g.avgWin) + '% · ' + g.n + ' 笔 · ' + g.stocks + ' 只'))
+      + '</span>'
+      + '</div>'
+      + '</div>';
+  }
+  box.innerHTML = html;
+  _rankShown = list.length;
+  if(wasEmpty){
+    box.classList.remove('stagger');
+    void box.offsetWidth;
+    box.classList.add('stagger');
+    setTimeout(function(){ box.classList.remove('stagger'); }, 1080);
+  }
+  /* 演示行自动滚入可视区 */
+  const liveRow = box.querySelector('.rank-row.best');
+  if(liveRow && liveRow.scrollIntoView){
+    liveRow.scrollIntoView({ block:'nearest' });
+  }
+  if(tag) tag.textContent = list.length + ' 套 · 点击看详情';
+  if(hs) hs.textContent = String(list.length);
+}
+
+/* 把「票 × 模型」明细聚合成 10 套策略横评：可靠性 = 样本外得分 × 有效期命中率 × 有效期长度 */
+function buildStratRank(){
+  const groups = new Map();
+  for(let i=0;i<MODELS.length;i++){
+    groups.set(MODELS[i].id, { model:MODELS[i], items:[] });
+  }
+  for(let i=0;i<S.results.length;i++){
+    const it = S.results[i];
+    const g = groups.get(it.model.id);
+    if(g) g.items.push(it);
+  }
+  const arr = [];
+  for(const g of groups.values()){
+    if(!g.items.length){
+      arr.push({
+        model:g.model, items:[], best:null, stocks:0, n:0, okRate:0,
+        avgRet:0, avgWin:0, avgPay:0, avgDD:0, avgLife:0, medLife:0,
+        avgScore:0, rely:-1e9, tag:'bad', empty:true
+      });
+      continue;
+    }
+    const items = g.items.slice().sort(function(a,b){
+      return (b.result.score || 0) - (a.result.score || 0);
+    });
+    const K = items.length;
+    let retS = 0, winS = 0, payS = 0, ddS = 0, scS = 0, nS = 0, okN = 0, lifeS = 0, lifeK = 0;
+    const lifes = [];
+    for(let i=0;i<K;i++){
+      const r = items[i].result;
+      retS += r.totalPct || 0;
+      winS += r.winRate || 0;
+      payS += r.payoff || 0;
+      ddS += r.maxDDPct || 0;
+      scS += r.score || 0;
+      nS += r.n || 0;
+      if(r.life && r.life.n){
+        lifes.push(r.life.days || 0);
+        lifeS += r.life.days || 0;
+        lifeK++;
+        if(r.life.ok) okN++;
+      }
+    }
+    lifes.sort(function(a,b){ return a-b; });
+    const medLife = lifes.length ? lifes[Math.floor(lifes.length/2)] : 0;
+    const okRate = lifeK ? okN/lifeK : 0;
+    const avgScore = scS / K;
+    const rely = avgScore * (0.55 + 0.45*okRate) * (0.7 + 0.3*clamp(medLife/60, 0, 1));
+    arr.push({
+      model:g.model, items:items, best:items[0],
+      stocks:K, n:nS, okRate:okRate,
+      avgRet:retS/K, avgWin:winS/K, avgPay:payS/K, avgDD:ddS/K,
+      avgLife:lifeK ? lifeS/lifeK : 0, medLife:medLife,
+      avgScore:avgScore, rely:rely,
+      tag: medLife >= 60 ? 'ok' : medLife >= 25 ? 'mid' : 'bad',
+      empty:false
+    });
+  }
+  arr.sort(function(a,b){ return (b.rely || 0) - (a.rely || 0); });
+  S.stratRank = arr;
+  S.rankList = arr;
+  return arr;
+}
+
+/* 用排行榜中的某套策略重演（取该策略在活跃池里表现最好的一只） */
+function playRank(i){
+  if(!S.rankList || !S.rankList[i]) return;
+  const g = S.rankList[i];
+  if(!g.best){ log('⚠ 「' + g.model.name + '」在活跃股池内无有效信号，换一套策略试试', 'er'); return; }
+  if(S.best === g.best && S.playing) return;
+  applyResult(g.best);
+}
+
+/* ================= ⑫½ 策略详情弹窗 ================= */
+
+const TAG_TXT = { ok:'长效', mid:'中期', bad:'短效' };
+
+/* 策略备注：把「规则 + 单只股票回测」翻译成人话（本地规则生成，不联网） */
+function strategyMemo(model, p, r, life){
+  const seg = [];
+  let pt = '';
+  try{ pt = model.ptext(p || {}); }catch(e){ pt = ''; }
+  seg.push('【' + model.name + ' · ' + (model.cat || '量化') + '】' + (model.desc || '') + '。');
+  if(PREF.note) seg.push('自定义备注：' + PREF.note + '。');
+  if(pt) seg.push('触发规则：' + pt + '。');
+  if(!r || !r.n){
+    seg.push('该参数在样本外区间没有触发成交，建议放宽条件或拉长数据窗口。');
+    return seg.join('');
+  }
+  const T = r.trades || [];
+  let holdSum = 0, holdN = 0;
+  for(let i=0;i<T.length;i++){
+    const d = (T[i].outI || 0) - (T[i].inI || 0);
+    if(d > 0){ holdSum += d; holdN++; }
+  }
+  const hold = holdN ? holdSum/holdN : 0;
+  const win = r.winRate || 0, pay = r.payoff || 0, ret = r.totalPct || 0;
+  seg.push('样本：' + r.n + ' 笔，累计 ' + (ret>=0?'+':'') + f2(ret) + '%，胜率 ' + f2(win)
+    + '%，盈亏比 ' + f2(pay) + '，最大回撤 -' + f2(r.maxDDPct || 0) + '%，平均持有 '
+    + f2(hold) + ' 个交易日。');
+  let style;
+  if(win >= 55 && pay >= 1.5) style = '高胜率叠加高盈亏比，属于稳健进攻型，可作为主力策略。';
+  else if(win >= 55) style = '胜率占优但盈亏比一般，靠高频小赢积累，适合在活跃池里反复做。';
+  else if(pay >= 2) style = '胜率不高但盈亏比优秀，靠少数大赢单拉收益，必须严格止损。';
+  else if(ret > 0) style = '整体小赚，胜率与盈亏比都偏中性，建议小仓位试探。';
+  else style = '整体不赚钱，只适合作对照参考。';
+  seg.push('风格：' + style);
+  if(life && life.n){
+    seg.push('有效期：约 ' + Math.round(life.days) + ' 个交易日'
+      + (life.ok ? '，窗口内持续有效（' + (life.reason || '') + '）。'
+                 : '后失效（' + (life.reason || '') + '），需要重新筛选。'));
+  }
+  return seg.join('');
+}
+
+/* 策略备注：整套策略在活跃池上的横评结论 */
+function genGroupMemo(g){
+  const m = g.model;
+  const seg = [];
+  seg.push('【' + m.name + ' · ' + (m.cat || '量化') + '】' + (m.desc || '') + '。');
+  if(PREF.note) seg.push('自定义备注：' + PREF.note + '。');
+  if(g.empty || !g.best){
+    seg.push('当前活跃股池内没有触发任何信号，可放宽参数或扩大股池后再试。');
+    return seg.join('');
+  }
+  let pt = '';
+  try{ pt = m.ptext(g.best.params); }catch(e){ pt = ''; }
+  seg.push('最优参数：' + (pt || '—') + '（在 ' + maskSym(g.best.info.name || g.best.info.code) + ' 上表现最好）。');
+  seg.push('横评：覆盖 ' + g.stocks + ' 只活跃股、共 ' + g.n + ' 笔交易，平均收益 '
+    + (g.avgRet>=0?'+':'') + f2(g.avgRet) + '%，平均胜率 ' + f2(g.avgWin)
+    + '%，平均盈亏比 ' + f2(g.avgPay) + '，平均最大回撤 -' + f2(g.avgDD) + '%。');
+  const lfTxt = g.medLife >= 60 ? '长效：信号在两个月以上仍然有效'
+    : g.medLife >= 25 ? '中期：有效期约一个月到两个月'
+    : '短效：信号窗口很短，需要频繁重新筛选';
+  seg.push('有效期：中位 ' + Math.round(g.medLife) + ' 日、平均 ' + Math.round(g.avgLife) + ' 日，'
+    + lfTxt + '，有效期命中率 ' + Math.round(g.okRate*100) + '%。');
+  let adv;
+  if(g.avgRet > 0 && g.okRate >= 0.6) adv = '结论：可直接进主力候选，优先用在股池前排的票上。';
+  else if(g.avgRet > 0) adv = '结论：收益为正但有效期不稳，建议小仓位 + 硬止损。';
+  else adv = '结论：当前池子里不赚钱，暂时只作对照。';
+  seg.push(adv);
+  return seg.join('');
+}
+
+function openStrat(i){
+  if(!S.rankList || !S.rankList[i]) return;
+  S.detailI = i;
+  renderStratDetail(i);
+  const mask = $('stratMask');
+  if(mask) mask.classList.add('on');
+}
+
+function closeStrat(){
+  const mask = $('stratMask');
+  if(mask) mask.classList.remove('on');
+}
+
+/* 打开调参弹窗并带入某套策略的最优标的 / 参数 */
+function openTuneFor(g){
+  if(!g || !g.best) return;
+  openTune({ info:g.best.info, model:g.model, params:g.best.params });
+}
+
+function renderStratDetail(i){
+  const box = $('stratBody');
+  if(!box) return;
+  const g = S.rankList && S.rankList[i];
+  if(!g){ box.innerHTML = '<div class="sd-empty">策略数据缺失</div>'; return; }
+  const tagEl = $('stratTag');
+  if(tagEl) tagEl.textContent = g.empty ? '无信号 · 第 ' + (i+1) + ' 名'
+    : (TAG_TXT[g.tag] || '—') + ' · 第 ' + (i+1) + ' 名';
+
+  const live = !!(S.best && g.items && g.items.indexOf(S.best) >= 0);
+  let h = '<div class="sd-title">' + esc(g.model.name)
+    + '<span class="sd-cat">' + esc(g.model.cat || '量化') + '</span>'
+    + (live ? '<span class="sd-cat">演示中</span>' : '')
+    + '</div>';
+  h += '<div class="sd-note">' + esc(genGroupMemo(g)) + '</div>';
+
+  const metrics = [
+    ['平均收益', (g.avgRet>=0?'+':'') + f2(g.avgRet) + '%', g.avgRet>=0?'up':'dn'],
+    ['平均胜率', f2(g.avgWin) + '%', g.avgWin>=50?'up':''],
+    ['平均盈亏比', f2(g.avgPay), g.avgPay>=1.5?'up':''],
+    ['平均回撤', '-' + f2(g.avgDD) + '%', 'dn'],
+    ['有效期中位', Math.round(g.medLife) + ' 日', 'up'],
+    ['有效期命中', Math.round(g.okRate*100) + '%', g.okRate>=0.6?'up':''],
+    ['总交易笔数', g.n + ' 笔', ''],
+    ['覆盖股票', g.stocks + ' 只', '']
+  ];
+  h += '<div class="sd-metrics">';
+  for(let k=0;k<metrics.length;k++){
+    h += '<div class="sd-m"><div class="k">' + metrics[k][0] + '</div>'
+      + '<div class="v ' + metrics[k][2] + '">' + metrics[k][1] + '</div></div>';
+  }
+  h += '</div>';
+
+  h += '<div class="sd-sub">逐股明细 · 点击任意一行用该股演练</div>';
+  if(!g.items || !g.items.length){
+    h += '<div class="sd-empty">暂无有效信号</div>';
+  }else{
+    h += '<div class="sd-list">';
+    for(let k=0;k<g.items.length;k++){
+      const it = g.items[k];
+      const r = it.result || {};
+      const lf = (r.life && r.life.n) ? Math.round(r.life.days) + ' 日' : '—';
+      const ret = r.totalPct || 0;
+      let pt = '';
+      try{ pt = g.model.ptext(it.params); }catch(e){ pt = ''; }
+      h += '<div class="sd-row" data-idx="' + k + '">'
+        + '<span class="sd-sym">' + esc(maskSym(it.info.name || it.info.code)) + '</span>'
+        + '<span class="sd-p">' + esc(pt) + ' · ' + (r.n || 0) + ' 笔</span>'
+        + '<span class="sd-life">' + lf + '</span>'
+        + '<span class="sd-ret ' + (ret>=0?'up':'dn') + '">' + (ret>=0?'+':'') + f2(ret) + '%</span>'
+        + '</div>';
+    }
+    h += '</div>';
+  }
+
+  h += '<div class="sd-acts">'
+    + '<button class="btn btn-cyan" type="button" id="stratPlay"' + (g.best ? '' : ' disabled') + '>▶ 用此策略演练</button>'
+    + '<button class="btn btn-ghost" type="button" id="stratTune"' + (g.best ? '' : ' disabled') + '>⚙ 调这套参数</button>'
+    + '<button class="btn btn-ghost" type="button" id="stratClose">关闭</button>'
+    + '</div>';
+  box.innerHTML = h;
+
+  const playBtn = $('stratPlay');
+  if(playBtn) playBtn.addEventListener('click', function(){
+    closeStrat();
+    if(S.busy) return;
+    playRank(i);
+  });
+  const tuneBtn = $('stratTune');
+  if(tuneBtn) tuneBtn.addEventListener('click', function(){
+    closeStrat();
+    openTuneFor(g);
+  });
+  const clsBtn = $('stratClose');
+  if(clsBtn) clsBtn.addEventListener('click', closeStrat);
+  const rows = box.querySelectorAll('.sd-row');
+  for(let k=0;k<rows.length;k++){
+    rows[k].addEventListener('click', function(){
+      const idx = parseInt(rows[k].getAttribute('data-idx'), 10);
+      if(!isFinite(idx)) return;
+      const it = g.items[idx];
+      if(!it) return;
+      closeStrat();
+      if(S.busy) return;
+      applyResult(it);
+    });
+  }
+}
+
+/* ================= ⑫ 自定义策略参数 ================= */
+
+/* 参数中文名 */
+const PLABEL = {
+  n:'周期日', k:'量比', chg:'前日涨幅%', dn:'前日跌幅%',
+  body:'实体涨幅%', gap:'贴线偏离%', th:'RSI 阈值'
+};
+
+function tuneModelById(id){
+  for(let i=0;i<MODELS.length;i++){ if(MODELS[i].id === id) return MODELS[i]; }
+  return MODELS[0];
+}
+
+/* 可调参的标的：优先全量扫描结果，其次入选池 */
+function tuneSource(){
+  if(S.scan && S.scan.length) return S.scan;
+  return S.pool || [];
+}
+
+function tuneStock(){
+  const sel = $('tuneSym');
+  if(!sel) return null;
+  const src = tuneSource();
+  for(let i=0;i<src.length;i++){ if(src[i].code === sel.value) return src[i]; }
+  return src.length ? src[0] : null;
+}
+
+/* 打开调参弹窗：默认带入当前演示的模型与参数 */
+function openTune(seedArg){
+  const mask = $('tuneMask'), symSel = $('tuneSym'), modelSel = $('tuneModel');
+  if(!mask || !symSel || !modelSel) return;
+  const src = tuneSource();
+  if(!src.length){
+    log('⚠ 请先点击「一键生成并演练」，再来调参', 'er');
+    return;
+  }
+  let sh = '';
+  for(let i=0;i<src.length;i++){
+    const s = src[i];
+    sh += '<option value="' + esc(s.code) + '">'
+      + esc(maskSym(s.name || s.code) + ' ' + maskSym(s.code)) + '</option>';
+  }
+  symSel.innerHTML = sh;
+  let mh = '';
+  for(let i=0;i<MODELS.length;i++){
+    mh += '<option value="' + esc(MODELS[i].id) + '">'
+      + esc(MODELS[i].name + ' · ' + MODELS[i].cat) + '</option>';
+  }
+  modelSel.innerHTML = mh;
+  const seed = seedArg || S.best;
+  if(seed){
+    for(let i=0;i<src.length;i++){
+      if(src[i].code === seed.info.code){ symSel.value = seed.info.code; break; }
+    }
+    modelSel.value = seed.model.id;
+  }
+  const db = $('tuneDesc');
+  if(db) db.value = '';
+  const nb = $('tuneNoteAi');
+  if(nb){ nb.textContent = ''; nb.classList.remove('on'); }
+  const hint = $('tuneAiNote');
+  if(hint) hint.textContent = '参数框可直接打字 · 描述里的数字会自动填进参数';
+  buildTuneParams(modelSel.value, seed && seed.model.id === modelSel.value ? seed.params : null);
+  previewTune(true);
+  mask.classList.add('on');
+}
+
+function closeTune(){
+  const mask = $('tuneMask');
+  if(mask) mask.classList.remove('on');
+}
+
+/* 按模型的参数空间生成输入框（范围给出建议值，可自行突破） */
+function buildTuneParams(modelId, vals){
+  const box = $('tuneParamBox');
+  if(!box) return;
+  const model = tuneModelById(modelId);
+  const sp = model.space || {};
+  let h = '';
+  for(const key in sp){
+    const arr = sp[key];
+    const lo = Math.min.apply(null, arr);
+    const isInt = arr.every(function(x){ return Math.abs(x - Math.round(x)) < 1e-9; });
+    const minV = isInt ? Math.max(1, Math.floor(lo*0.5)) : Math.max(0.1, +(lo*0.5).toFixed(1));
+    const step = isInt ? 1 : 0.1;
+    const v = (vals && vals[key] != null) ? vals[key] : arr[0];
+    h += '<label class="pt-item"><span>' + esc(PLABEL[key] || key) + '</span>'
+      + '<input type="number" data-k="' + esc(key) + '" value="' + v + '"'
+      + ' min="' + minV + '" step="' + step + '" inputmode="decimal"></label>';
+  }
+  box.innerHTML = h;
+  const ins = box.querySelectorAll('input');
+  for(let i=0;i<ins.length;i++){
+    ins[i].addEventListener('input', function(){ previewTune(false); });
+  }
+}
+
+/* 读取输入框 → 参数对象 */
+function readTuneParams(){
+  const box = $('tuneParamBox');
+  if(!box) return null;
+  const ins = box.querySelectorAll('input');
+  if(!ins.length) return null;
+  const p = {};
+  for(let i=0;i<ins.length;i++){
+    const k = ins[i].getAttribute('data-k');
+    const step = parseFloat(ins[i].getAttribute('step')) || 1;
+    const minV = parseFloat(ins[i].getAttribute('min'));
+    let v = parseFloat(ins[i].value);
+    if(!isFinite(v)) return null;
+    if(isFinite(minV) && v < minV) v = minV;
+    v = step >= 1 ? Math.round(v) : Math.round(v*10)/10;
+    p[k] = v;
+  }
+  return p;
+}
+
+let _tuneTimer = 0;
+let _tuneLast = null;
+
+/* 参数一改就即时回测预览 */
+function previewTune(now){
+  if(_tuneTimer){ clearTimeout(_tuneTimer); _tuneTimer = 0; }
+  if(now){ doPreviewTune(); return; }
+  _tuneTimer = setTimeout(function(){ _tuneTimer = 0; doPreviewTune(); }, 170);
+}
+
+/* 调参回测：同样只在筛选日之后开仓，与策略横评口径一致 */
+function simStock(st, model, p){
+  const cut = (st && st.cut != null) ? st.cut : screenCut(st.bars);
+  return createSim(st.bars, model, p, CFG, { startAt:cut, gateMap:makeGateMap(st.bars) });
+}
+
+function doPreviewTune(){
+  const box = $('tunePrev');
+  if(!box) return;
+  const st = tuneStock();
+  const sel = $('tuneModel');
+  const model = tuneModelById(sel ? sel.value : MODELS[0].id);
+  const p = readTuneParams();
+  if(!st || !model || !p){ box.textContent = '参数不完整'; _tuneLast = null; return; }
+  let r = null;
+  try{ r = simStock(st, model, p).run(); }catch(e){ r = null; }
+  if(!r){ box.textContent = '该参数无法回测，请调整'; _tuneLast = { model:model, p:p, r:null, life:null }; return; }
+  let pt = '';
+  try{ pt = model.ptext(p); }catch(e){ pt = ''; }
+  const pos = r.totalPct >= 0;
+  const cut = (st.cut != null) ? st.cut : screenCut(st.bars);
+  const lf = strategyLife(r.trades, st.bars, 0, cut);
+  _tuneLast = { model:model, p:p, r:r, life:lf, st:st };
+  box.innerHTML = '<span class="t2">' + esc(maskSym(st.name || st.code)) + ' · ' + esc(model.name)
+    + ' · ' + esc(pt) + '</span><br>'
+    + '收益 ' + (pos ? '<b>+' : '<i>') + f2(r.totalPct) + '%' + (pos ? '</b>' : '</i>')
+    + ' · 胜率 ' + f2(r.winRate) + '% · 盈亏比 ' + f2(r.payoff)
+    + ' · ' + r.n + ' 笔 · 回撤 <i>-' + f2(r.maxDDPct) + '%</i>'
+    + ' · 有效期 ' + Math.round(lf.days) + ' 日';
+}
+
+/* 描述关键词 → 参数键：用于把「一句话策略」解析成参数 */
+const DESC_ALIAS = {
+  n:['周期','新高','箱体','回踩','日线','均线','天数','突破'],
+  k:['量比','放量','倍量','量能','成交额','成交'],
+  chg:['前日涨幅','涨幅','上涨'],
+  dn:['跌幅','下跌'],
+  body:['实体','长阳','阳线'],
+  gap:['偏离','贴线','附近'],
+  th:['rsi','阈值','超卖']
+};
+
+/* 从自然语言描述里解析参数，例：「突破20日新高，量比2倍，周期30天」→ {n:20,k:2} */
+function parseDescParams(text, model){
+  const sp = (model && model.space) || {};
+  const keys = Object.keys(sp);
+  if(!text || !keys.length) return null;
+  const t = String(text).toLowerCase();
+  const out = {};
+  const claimed = [];
+  for(let i=0;i<keys.length;i++){
+    const key = keys[i];
+    const alias = DESC_ALIAS[key] || [key];
+    for(let j=0;j<alias.length;j++){
+      const re = new RegExp(alias[j] + '\\s*(?:为|是|取|到|改成|=|:|：|约|大概)?\\s*(\\d+(?:\\.\\d+)?)', 'i');
+      const m = re.exec(t);
+      if(m){ out[key] = parseFloat(m[1]); claimed.push(m[1]); break; }
+    }
+  }
+  /* 关键词没覆盖到的键，用描述里剩下的数字按顺序补 */
+  const rest = [];
+  const reN = /\d+(?:\.\d+)?/g;
+  let mm;
+  while((mm = reN.exec(t))){
+    let dup = false;
+    for(let c=0;c<claimed.length;c++){ if(claimed[c] === mm[0]){ dup = true; break; } }
+    if(!dup) rest.push(parseFloat(mm[0]));
+  }
+  let ri = 0;
+  for(let i=0;i<keys.length;i++){
+    if(out[keys[i]] == null && ri < rest.length) out[keys[i]] = rest[ri++];
+  }
+  if(!Object.keys(out).length) return null;
+  for(const key in out){
+    const arr = sp[key] || [out[key]];
+    const isInt = arr.every(function(x){ return Math.abs(x - Math.round(x)) < 1e-9; });
+    const lo = Math.min.apply(null, arr);
+    const minV = isInt ? Math.max(1, Math.floor(lo*0.5)) : Math.max(0.1, +(lo*0.5).toFixed(1));
+    let v = out[key];
+    if(!isFinite(v)){ delete out[key]; continue; }
+    v = isInt ? Math.round(v) : Math.round(v*10)/10;
+    if(v < minV) v = minV;
+    out[key] = v;
+  }
+  return out;
+}
+
+/* 把解析出来的参数回填到输入框，返回回填个数 */
+function applyDescParams(p){
+  const box = $('tuneParamBox');
+  if(!box || !p) return 0;
+  const ins = box.querySelectorAll('input');
+  let hit = 0;
+  for(let i=0;i<ins.length;i++){
+    const k = ins[i].getAttribute('data-k');
+    if(k == null || p[k] == null) continue;
+    ins[i].value = p[k];
+    hit++;
+  }
+  return hit;
+}
+
+/* AI 按钮：解析描述 → 回填参数 → 重算 → 生成策略备注 */
+function onTuneAi(){
+  const descEl = $('tuneDesc');
+  const desc = descEl ? descEl.value.trim() : '';
+  const sel = $('tuneModel');
+  const model = tuneModelById(sel ? sel.value : MODELS[0].id);
+  const hint = $('tuneAiNote');
+  let filled = 0;
+  if(desc){
+    const parsed = parseDescParams(desc, model);
+    if(parsed) filled = applyDescParams(parsed);
+  }
+  if(hint){
+    hint.textContent = filled
+      ? ('已识别 ' + filled + ' 个参数并回填 · 可继续手动微调')
+      : ('描述里没识别到参数 · 已按当前参数生成备注');
+  }
+  previewTune(true);
+  const box = $('tuneNoteAi');
+  if(!box) return;
+  if(!_tuneLast){ box.textContent = ''; box.classList.remove('on'); return; }
+  box.textContent = strategyMemo(_tuneLast.model, _tuneLast.p, _tuneLast.r, _tuneLast.life);
+  box.classList.add('on');
+}
+
+function sameParams(a, b){
+  if(!a || !b) return false;
+  const ka = Object.keys(a), kb = Object.keys(b);
+  if(ka.length !== kb.length) return false;
+  for(let i=0;i<ka.length;i++){
+    const k = ka[i];
+    if(b[k] == null || Math.abs(+a[k] - +b[k]) > 1e-9) return false;
+  }
+  return true;
+}
+
+/* 用自定义参数重算该标的，插回收益榜并立即演练 */
+function runTune(){
+  if(S.busy) return;
+  const st = tuneStock();
+  const sel = $('tuneModel');
+  const model = tuneModelById(sel ? sel.value : MODELS[0].id);
+  const p = readTuneParams();
+  if(!st || !model || !p){ log('⚠ 自定义参数不完整', 'er'); return; }
+  let r = null;
+  try{ r = simStock(st, model, p).run(); }catch(e){ r = null; }
+  if(!r || !r.n){
+    log('⚠ 该参数下 0 笔交易，换一组再试', 'er');
+    return;
+  }
+  const cut = (st.cut != null) ? st.cut : screenCut(st.bars);
+  r._model = model;
+  r.params = p;
+  r.cut = cut;
+  r.score = robustScore(r);
+  r.life = strategyLife(r.trades, st.bars, 0, cut);
+  let hit = null;
+  for(let i=0;i<S.results.length;i++){
+    const x = S.results[i];
+    if(x.info.code === st.code && x.model.id === model.id && sameParams(x.params, p)){ hit = x; break; }
+  }
+  let item;
+  if(hit){
+    hit.result = r;
+    hit.params = p;
+    hit.cut = cut;
+    hit.custom = true;
+    item = hit;
+  }else{
+    item = { info:st, model:model, params:p, result:r, cut:cut, custom:true };
+    S.results.push(item);
+  }
+  buildStratRank();
+  let pt = '';
+  try{ pt = model.ptext(p); }catch(e){ pt = ''; }
+  log('⚙ 自定义参数：' + model.name + ' @ ' + maskSym(st.name || st.code) + ' · ' + pt
+    + ' → ' + f2(r.totalPct) + '% / ' + r.n + ' 笔 · 有效期 ' + Math.round(r.life.days) + ' 日', 'hi');
+  closeTune();
+  applyResult(item);
+}
+
+/* 盘中信号：当前持仓状态 + 最近买卖事件流 */
+function renderSignals(){
+  const box = $('sigBody');
+  if(!box) return;
+  const tag = $('sTag');
+  if(!S.best || !S.bars.length){
+    S._sigKey = '';
+    box.innerHTML = '<div class="sig-row"><span class="sig-txt">等待演练 · 生成后自动推送信号</span></div>';
+    if(tag) tag.textContent = '待演练';
+    return;
+  }
+  const trades = S.best.result.trades || [];
+  const idx = clamp(S.idx, 0, S.bars.length-1);
+  const sigKey = idx + '|' + S.best.model.name + '|' + S.best.info.code;
+  if(S._sigKey === sigKey) return;
+  S._sigKey = sigKey;
+  const bar = S.bars[idx];
+  const g = gateOf(bar.day);
+
+  let holding = null;
+  for(let i=0;i<trades.length;i++){
+    if(trades[i].inI <= idx && trades[i].outI > idx){ holding = trades[i]; break; }
+  }
+
+  let chipCls = 'chip-wait', chipTxt = '空仓', desc = g.why || '无闸门';
+  if(holding){
+    chipCls = 'chip-buy'; chipTxt = '持仓中';
+    desc = '入场 ' + String(holding.inTime || '').slice(5,10) + ' · ' + (holding.openWhy || '');
+  }else if(g.ok){
+    chipCls = 'chip-wait'; chipTxt = '待入场';
+  }
+
+  let html = '<div class="sig-live">'
+    + '<span class="sig-chip ' + chipCls + '">' + chipTxt + '</span>'
+    + '<span class="lv-res">' + esc(String(bar.day) + ' · ' + desc) + '</span>'
+    + '</div>';
+
+  const evs = [];
+  for(let i=0;i<trades.length;i++){
+    const t = trades[i];
+    if(t.inI <= idx){
+      evs.push({ i:t.inI, kind:'B', day:String(t.inTime || '').slice(0,10), txt:'买入 · ' + (t.openWhy || '信号'), ret:null });
+    }
+    if(t.outI <= idx){
+      evs.push({ i:t.outI, kind:'S', day:String(t.outTime || '').slice(0,10), txt:'卖出 · ' + (t.why || ''), ret:t.ret });
+    }
+  }
+  evs.sort(function(a,b){ return b.i - a.i; });
+  const show = evs.slice(0, 7);
+  for(let i=0;i<show.length;i++){
+    const e = show[i];
+    const chip = e.kind === 'B' ? 'chip-buy' : 'chip-sell';
+    const lbl = e.kind === 'B' ? '买' : '卖';
+    html += '<div class="sig-row">'
+      + '<span class="sig-chip ' + chip + '">' + lbl + '</span>'
+      + '<span class="sig-day">' + esc(String(e.day).slice(5)) + '</span>'
+      + '<span class="sig-txt">' + esc(e.txt) + '</span>'
+      + (e.ret == null
+          ? '<span class="sig-ret">—</span>'
+          : '<span class="sig-ret ' + (e.ret>=0?'up':'dn') + '">' + (e.ret>=0?'+':'') + f2(e.ret) + '%</span>')
+      + '</div>';
+  }
+  box.innerHTML = html;
+  if(tag) tag.textContent = holding ? '持仓' : '空仓';
+}
+
+/* 闸门雷达：三盏状态灯 + 强度条 */
+function setLamp(lampId, txtId, on, onTxt, offTxt){
+  const lamp = $(lampId), txt = $(txtId);
+  if(lamp) lamp.className = 'gl ' + (on === null ? 'idle' : (on ? 'on' : 'off'));
+  if(txt) txt.textContent = on ? onTxt : offTxt;
+}
+
+function renderGate(){
+  const tag = $('gTag');
+  if(!S.best || !S.bars.length){
+    setLamp('gLampBull','gBull',null,'—','—');
+    setLamp('gLampNear','gNear',null,'—','—');
+    setLamp('gLampVol','gVol',null,'—','—');
+    const hb = $('gHeatBar'), gs = $('gScore');
+    if(hb) hb.style.width = '0%';
+    if(gs) gs.textContent = '—';
+    if(tag) tag.textContent = '—';
+    return;
+  }
+  const idx = clamp(S.idx, 0, S.bars.length-1);
+  const bar = S.bars[idx];
+  const g = gateOf(bar.day);
+  const bull = !!g.bull, near = !!g.near, volOk = !!g.volOk;
+  setLamp('gLampBull','gBull',bull,'多头','空头');
+  setLamp('gLampNear','gNear',near,'贴高','偏远');
+  setLamp('gLampVol','gVol',volOk,'放量','缩量');
+
+  const ind = S.ind;
+  let ratio = 0;
+  if(ind && ind.volma5 && ind.volma5[idx]){
+    ratio = clamp(bar.v / ind.volma5[idx], 0, 2.2);
+  }
+  const heat = Math.round(ratio/2.2*100);
+  const hb = $('gHeatBar'), gs = $('gScore');
+  if(hb) hb.style.width = clamp(heat, 2, 100) + '%';
+  if(gs) gs.textContent = ratio > 0 ? ratio.toFixed(2) + '×' : '—';
+  if(tag) tag.textContent = g.ok ? '通过' : '拦截';
+}
+
+/* ================= ⑦ 背景动画（雨幕 + 网格辉光） ================= */
+
+(function background(){
+  const cv = $('rain'), gv = $('gridGlow');
+  if(!cv || !gv) return;
+  const cx = cv.getContext('2d'), gx = gv.getContext('2d');
+  let W = 0, H = 0;
+
+  function resize(){
+    W = cv.width = gv.width = window.innerWidth;
+    H = cv.height = gv.height = window.innerHeight;
+  }
+  resize();
+  window.addEventListener('resize', resize);
+
+  const DROPS = [];
+  for(let i=0;i<140;i++){
+    DROPS.push({
+      x: Math.random()*Math.max(1,W),
+      y: Math.random()*Math.max(1,H),
+      len: 10 + Math.random()*20,
+      sp: 3 + Math.random()*7,
+      cyan: Math.random() > 0.55
+    });
+  }
+
+  const GLOWS = [
+    { x:0.15, y:0.14, c:COL.cyanRgb,   r:0.50, ph:0.0 },
+    { x:0.86, y:0.18, c:COL.pinkRgb,   r:0.44, ph:2.1 },
+    { x:0.72, y:0.88, c:COL.purpleRgb, r:0.55, ph:4.2 },
+    { x:0.22, y:0.80, c:COL.blueRgb,   r:0.42, ph:1.4 }
+  ];
+
+  function drawGrid(t){
+    gx.clearRect(0, 0, W, H);
+    const step = 42;
+    gx.lineWidth = 1;
+    gx.strokeStyle = 'rgba(' + COL.cyanRgb + ',.05)';
+    for(let x=0; x<=W; x+=step){
+      gx.beginPath(); gx.moveTo(x+0.5, 0); gx.lineTo(x+0.5, H); gx.stroke();
+    }
+    for(let y=0; y<=H; y+=step){
+      gx.beginPath(); gx.moveTo(0, y+0.5); gx.lineTo(W, y+0.5); gx.stroke();
+    }
+    for(let k=0; k<GLOWS.length; k++){
+      const g = GLOWS[k];
+      const px = (g.x + Math.sin(t*0.00012 + g.ph)*0.08) * W;
+      const py = (g.y + Math.cos(t*0.00010 + g.ph)*0.08) * H;
+      const rad = Math.min(W, H) * g.r;
+      if(rad <= 0) continue;
+      const rg = gx.createRadialGradient(px, py, 0, px, py, rad);
+      rg.addColorStop(0, 'rgba(' + g.c + ',.15)');
+      rg.addColorStop(1, 'rgba(' + g.c + ',0)');
+      gx.fillStyle = rg;
+      gx.beginPath();
+      gx.arc(px, py, rad, 0, Math.PI*2);
+      gx.fill();
+    }
+  }
+
+  function drawRain(){
+    cx.clearRect(0, 0, W, H);
+    cx.lineWidth = 1;
+    for(let i=0;i<DROPS.length;i++){
+      const d = DROPS[i];
+      cx.strokeStyle = d.cyan
+        ? 'rgba(' + COL.cyanRgb + ',.26)'
+        : 'rgba(' + COL.pinkRgb + ',.16)';
+      cx.beginPath();
+      cx.moveTo(d.x, d.y);
+      cx.lineTo(d.x - d.len*0.35, d.y + d.len);
+      cx.stroke();
+      d.y += d.sp;
+      d.x -= d.sp*0.35;
+      if(d.y > H + d.len){ d.y = -d.len; d.x = Math.random()*W; }
+      if(d.x < -30) d.x = W + 30;
+    }
+  }
+
+  let lastTs = 0;
+  function frame(ts){
+    if(ts - lastTs > 32){
+      drawGrid(ts);
+      drawRain();
+      lastTs = ts;
+    }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+
+/* ================= ⑧ 启动 / 加载动画 ================= */
+
+(function boot(){
+  const fill = $('loadFill'), status = $('loadStatus');
+  const MSGS = [
+    '正在唤醒短线量化引擎...',
+    '加载 ECharts 图表内核...',
+    '初始化雨夜赛博渲染...',
+    '校准日线数据通道...',
+    '引擎就绪'
+  ];
+  let p = 0;
+  const timer = setInterval(function(){
+    p = Math.min(100, p + 6 + Math.random()*10);
+    if(fill) fill.style.width = p + '%';
+    if(status){
+      const mi = Math.min(MSGS.length-1, Math.floor(p/22));
+      status.textContent = MSGS[mi];
+    }
+    if(p >= 100){
+      clearInterval(timer);
+      setTimeout(function(){
+        const ld = $('loading'), app = $('app');
+        if(ld) ld.classList.add('hide');
+        if(app) app.classList.add('on');
+        initAll();
+        setTimeout(function(){ if(ld) ld.style.display = 'none'; }, 600);
+      }, 260);
+    }
+  }, 90);
+})();
+
+/* ================= ⑨ 一键主流程 ================= */
+
+/* 自动建池候选：覆盖沪深主板 / 创业板 / 科创板的高活跃度主流标的 */
+const CANDIDATES = [
+  { code:'000001', name:'平安银行' }, { code:'000002', name:'万科A' },
+  { code:'000063', name:'中兴通讯' }, { code:'000333', name:'美的集团' },
+  { code:'000651', name:'格力电器' }, { code:'000725', name:'京东方A' },
+  { code:'000858', name:'五粮液' }, { code:'000625', name:'长安汽车' },
+  { code:'002230', name:'科大讯飞' }, { code:'002371', name:'北方华创' },
+  { code:'002415', name:'海康威视' }, { code:'002475', name:'立讯精密' },
+  { code:'002594', name:'比亚迪' }, { code:'002714', name:'牧原股份' },
+  { code:'002460', name:'赣锋锂业' }, { code:'002049', name:'紫光国微' },
+  { code:'300014', name:'亿纬锂能' }, { code:'300015', name:'爱尔眼科' },
+  { code:'300059', name:'东方财富' }, { code:'300124', name:'汇川技术' },
+  { code:'300274', name:'阳光电源' }, { code:'300308', name:'中际旭创' },
+  { code:'300394', name:'天孚通信' }, { code:'300476', name:'胜宏科技' },
+  { code:'300502', name:'新易盛' }, { code:'300750', name:'宁德时代' },
+  { code:'300760', name:'迈瑞医疗' }, { code:'600000', name:'浦发银行' },
+  { code:'600009', name:'上海机场' }, { code:'600028', name:'中国石化' },
+  { code:'600030', name:'中信证券' }, { code:'600036', name:'招商银行' },
+  { code:'600050', name:'中国联通' }, { code:'600104', name:'上汽集团' },
+  { code:'600196', name:'复星医药' }, { code:'600276', name:'恒瑞医药' },
+  { code:'600309', name:'万华化学' }, { code:'600438', name:'通威股份' },
+  { code:'600519', name:'贵州茅台' }, { code:'600585', name:'海螺水泥' },
+  { code:'600745', name:'闻泰科技' }, { code:'600887', name:'伊利股份' },
+  { code:'600900', name:'长江电力' }, { code:'601012', name:'隆基绿能' },
+  { code:'601088', name:'中国神华' }, { code:'601127', name:'赛力斯' },
+  { code:'601138', name:'工业富联' }, { code:'601166', name:'兴业银行' },
+  { code:'601288', name:'农业银行' }, { code:'601318', name:'中国平安' },
+  { code:'601398', name:'工商银行' }, { code:'601601', name:'中国太保' },
+  { code:'601628', name:'中国人寿' }, { code:'601633', name:'长城汽车' },
+  { code:'601728', name:'中国电信' }, { code:'601857', name:'中国石油' },
+  { code:'601899', name:'紫金矿业' }, { code:'601988', name:'中国银行' },
+  { code:'603259', name:'药明康德' }, { code:'603501', name:'韦尔股份' },
+  { code:'603986', name:'兆易创新' }, { code:'688012', name:'中微公司' },
+  { code:'688036', name:'传音控股' }, { code:'688111', name:'金山办公' },
+  { code:'688981', name:'中芯国际' }
+];
+
+/* 活跃股池容量：一次横评 10 套策略，池子取活跃度前 N */
+const POOL_SIZE = 30;
+/* 筛选日：用前 20% 交易日筛活跃度（约 10 个月），筛选日之后约 3 年数据用于回测 */
+const SCREEN_RATIO = 0.2;
+
+function screenCut(bars){
+  const n = bars ? bars.length : 0;
+  if(n < 80) return 0;
+  let cut = Math.floor(n * SCREEN_RATIO);
+  cut = Math.max(60, Math.min(cut, n - 40));
+  return cut;
+}
+
+/* 活跃度评分：振幅 / 量能放大 / 成交额放大 / 大涨天数 / 流动性
+   与「涨跌方向」解耦，只衡量这只票在筛选窗口内有多活跃 */
+function activityScore(bars, cut){
+  const n = bars.length;
+  const end = Math.max(60, Math.min(n, cut || n));
+  if(end < 60) return -999;
+  let amp = 0, ampK = 0;
+  for(let i = end-20; i < end; i++){
+    if(i < 1) continue;
+    const pc = bars[i-1].c;
+    if(!pc) continue;
+    amp += (bars[i].h - bars[i].l)/pc*100;
+    ampK++;
+  }
+  amp = ampK ? amp/ampK : 0;
+  const v = bars.map(function(b){ return b.v; });
+  const vma20 = sma(v,20)[end-1] || 0;
+  const vma60 = sma(v,60)[end-1] || 0;
+  const volR = (vma20 && vma60) ? vma20/vma60 : 1;
+  let big = 0, lim = 0;
+  for(let i = Math.max(1, end-60); i < end; i++){
+    const pc = bars[i-1].c;
+    if(!pc) continue;
+    const g = (bars[i].c/pc - 1)*100;
+    if(g >= 5) big++;
+    if(g >= 9.4) lim++;
+  }
+  let a20 = 0, a60 = 0, k20 = 0, k60 = 0;
+  for(let i = Math.max(0, end-60); i < end; i++){
+    const amt = bars[i].a || (bars[i].c*bars[i].v);
+    if(i >= end-20){ a20 += amt; k20++; }
+    a60 += amt; k60++;
+  }
+  a20 = k20 ? a20/k20 : 0;
+  a60 = k60 ? a60/k60 : 0;
+  const amtR = a60 > 0 ? a20/a60 : 1;
+  let sc = 0;
+  sc += clamp(amp, 0, 9) * 5;
+  sc += clamp(volR, 0.3, 3) * 12;
+  sc += clamp(amtR, 0.3, 3) * 8;
+  sc += big * 1.4;
+  sc += lim * 4;
+  if(a20 > 0 && a20 < 5e6) sc -= 25;
+  return sc;
+}
+
+async function buildPool(days){
+  const scanN = clamp(days, 60, 1023);
+  const scored = [];
+  const batchSize = 5;
+  for(let i=0; i<CANDIDATES.length; i+=batchSize){
+    const batch = CANDIDATES.slice(i, i+batchSize);
+    const got = await Promise.all(batch.map(async function(c){
+      const info = normCode(c.code);
+      let bars = [];
+      try{ bars = await fetchDailySafe(info, scanN); }catch(e){ bars = []; }
+      return { info:info, name:c.name, bars:bars };
+    }));
+    for(let j=0; j<got.length; j++){
+      const it = got[j];
+      if(!it.bars || it.bars.length < 120){
+        log('· ' + maskSym(it.name) + ' 数据不足，跳过', 'wn');
+        continue;
+      }
+      if(it.bars.length > scanN) it.bars = it.bars.slice(it.bars.length - scanN);
+      const cut = screenCut(it.bars);
+      const sc = activityScore(it.bars, cut);
+      scored.push({
+        sym:it.info.sym, code:it.info.code, name:it.name,
+        bars:it.bars, score:sc, cut:cut, screenDay:it.bars[cut] ? it.bars[cut].day : ''
+      });
+    }
+    setProg(4 + Math.round(Math.min(1, (i+batchSize)/CANDIDATES.length)*26));
+    await sleep(30);
+  }
+  scored.sort(function(a,b){ return b.score - a.score; });
+  S.scan = scored;
+  log('活跃度扫描完成：' + scored.length + ' 只候选', 'hi');
+  renderPool();
+  const top = [];
+  for(let i=0; i<scored.length && top.length < POOL_SIZE; i++){
+    if(scored[i].score > 0) top.push(scored[i]);
+  }
+  if(!top.length) return [];
+  log('活跃股池入选 ' + top.length + ' 只：' + top.slice(0, 10).map(function(x){ return maskSym(x.name); }).join(' / ')
+    + (top.length > 10 ? ' 等' : ''), 'ok');
+  log('筛选日 ' + (top[0].screenDay || '—') + ' · 该日之后的数据才用于回测', 'hi');
+  return top;
+}
+
+/* 活跃股池 → 同一批股票上横评 10 套 AI 策略 → 聚合有效期
+   每套策略都只在筛选日之后回测，互不共享未来数据 */
+async function buildAll(){
+  const pool = S.pool;
+  S.results = [];
+  S.stratRank = [];
+  S.rankList = [];
+  const total = Math.max(1, pool.length * MODELS.length);
+  let done = 0;
+  log('AI 策略横评：' + MODELS.length + ' 套策略 × ' + pool.length + ' 只活跃股 · 全部在筛选日之后回测', 'hi');
+  for(let pi=0; pi<pool.length; pi++){
+    const item = pool[pi];
+    if(item.cut == null){
+      item.cut = screenCut(item.bars);
+      item.screenDay = item.bars[item.cut] ? item.bars[item.cut].day : '';
+    }
+    S.bars = item.bars;
+    buildGateMap(item.bars);
+    let ok = 0;
+    for(let mi=0; mi<MODELS.length; mi++){
+      const model = MODELS[mi];
+      let r = null;
+      try{ r = runModelGrid(model, CFG, item.bars, { cut: item.cut }); }catch(e){ r = null; }
+      if(r && r.n >= 1){
+        r._info = item;
+        S.results.push({ info:item, model:model, params:r.params, result:r, cut:item.cut });
+        ok++;
+      }
+      done++;
+      setProg(32 + Math.round(done/total*60));
+      if(done % 3 === 0) await sleep(0);
+    }
+    if(pi % 5 === 0 || pi === pool.length-1){
+      log('· ' + maskSym(item.name || item.code) + ' 筛选日后回测完成 ' + ok + '/' + MODELS.length + ' 套', '');
+    }
+    buildStratRank();
+    renderRank();
+  }
+  buildStratRank();
+  renderRank();
+  if(S.stratRank.length){
+    let top = null;
+    for(let i=0;i<S.stratRank.length;i++){ if(S.stratRank[i].best){ top = S.stratRank[i]; break; } }
+    if(top){
+      log('横评完成：' + S.stratRank.length + ' 套策略 · 最稳「' + top.model.name
+        + '」有效期中位 ' + Math.round(top.medLife) + ' 日 · 均收益 ' + f2(top.avgRet) + '%', 'ok');
+    }
+  }
+}
+
+/* ================= ⑨½ 题材挖掘 · AI 机会挖掘 ================= */
+
+/* 题材字典：成分股全部落在 CANDIDATES 内，用成分股日线等权合成题材指数，零额外抓取 */
+const THEMES = [
+  { id:'ai_compute',    name:'AI算力·光模块', codes:['300308','300394','300502','300476','601138','000063'] },
+  { id:'semi',          name:'半导体国产替代', codes:['002371','002049','603501','603986','688012','688981'] },
+  { id:'ev',            name:'新能源车·锂电', codes:['300750','300014','002594','002460','601127','601633'] },
+  { id:'solar',         name:'光伏储能',       codes:['300274','601012','600438'] },
+  { id:'consumer_elec', name:'消费电子',       codes:['002475','000725','600745','688036','002415'] },
+  { id:'liquor',        name:'白酒消费',       codes:['600519','000858','600887','000333','000651'] },
+  { id:'finance',       name:'券商保险',       codes:['600030','300059','601318','601601','601628'] },
+  { id:'bank',          name:'银行',           codes:['000001','600000','600036','601166','601288','601398','601988'] },
+  { id:'pharma',        name:'医药医疗',       codes:['600276','300760','300015','603259','600196'] },
+  { id:'resource',      name:'资源周期',       codes:['601899','600309','601088','600028','601857','600585'] },
+  { id:'ai_app',        name:'AI应用·工控',    codes:['002230','688111','300124','000063'] },
+  { id:'telecom',       name:'通信运营',       codes:['600050','601728','000063'] }
+];
+
+/* code → 名称（题材展示用） */
+const CAND_NAME = {};
+for(let i=0;i<CANDIDATES.length;i++) CAND_NAME[CANDIDATES[i].code] = CANDIDATES[i].name;
+
+/* 用成分股日线等权合成题材指数：{day,c,ret,amt,breadth} */
+function buildThemeIndex(members){
+  if(!members || !members.length) return null;
+  let axis = members[0];
+  for(let i=1;i<members.length;i++){
+    if(members[i].bars.length > axis.bars.length) axis = members[i];
+  }
+  const packs = [];
+  for(let i=0;i<members.length;i++){
+    const bars = members[i].bars;
+    const im = new Map();
+    for(let k=0;k<bars.length;k++) im.set(bars[k].day, k);
+    const c = bars.map(function(b){ return b.c; });
+    packs.push({ bars:bars, im:im, ma20:sma(c,20) });
+  }
+  const ax = axis.bars;
+  const out = [];
+  let level = 1;
+  for(let t=1;t<ax.length;t++){
+    const day = ax[t].day;
+    let retSum = 0, cnt = 0, amt = 0, above = 0, aboveN = 0;
+    for(let p=0;p<packs.length;p++){
+      const P = packs[p];
+      const i = P.im.get(day);
+      if(i == null || i < 1) continue;
+      const b = P.bars[i], pb = P.bars[i-1];
+      if(!pb || !pb.c) continue;
+      retSum += b.c/pb.c - 1;
+      cnt++;
+      amt += (b.a || b.c*b.v || 0);
+      if(P.ma20[i] != null){ aboveN++; if(b.c >= P.ma20[i]) above++; }
+    }
+    const avg = cnt ? retSum/cnt : 0;
+    level *= (1 + avg);
+    out.push({ day:day, c:level, ret:avg, amt:amt, breadth:(aboveN ? above/aboveN : 0), cnt:cnt });
+  }
+  return out;
+}
+
+/* 题材四维打分：强度 / 持续性 / 资金 / 宽度，并给出所处阶段 */
+function themeMetrics(ix){
+  const n = ix ? ix.length : 0;
+  if(n < 30) return null;
+  const last = ix[n-1].c;
+  const ago = function(k){
+    const i = n-1-k;
+    return i >= 0 ? ix[i].c : ix[0].c;
+  };
+  const ret5  = ago(5)  ? (last/ago(5)  - 1)*100 : 0;
+  const ret20 = ago(20) ? (last/ago(20) - 1)*100 : 0;
+  const ret60 = ago(60) ? (last/ago(60) - 1)*100 : 0;
+  let mn = Infinity, mx = -Infinity;
+  for(let i=Math.max(0, n-60); i<n; i++){
+    const v = ix[i].c;
+    if(v < mn) mn = v;
+    if(v > mx) mx = v;
+  }
+  const pos = mx > mn ? (last - mn)/(mx - mn) : 0.5;
+  let a5 = 0, a20 = 0;
+  for(let i=Math.max(0, n-5); i<n; i++) a5 += ix[i].amt;
+  for(let i=Math.max(0, n-20); i<n; i++) a20 += ix[i].amt;
+  a5 /= 5; a20 /= 20;
+  const volR = a20 > 0 ? a5/a20 : 1;
+  let br = 0, bk = 0;
+  for(let i=Math.max(0, n-3); i<n; i++){ br += ix[i].breadth; bk++; }
+  const breadth = bk ? br/bk : 0;
+  let up = 0, k = 0;
+  for(let i=Math.max(1, n-20); i<n; i++){
+    k++;
+    if(ix[i].c > ix[i-1].c) up++;
+  }
+  const upRatio = k ? up/k : 0;
+  const cs = ix.map(function(o){ return o.c; });
+  const ma5 = sma(cs,5), ma10 = sma(cs,10);
+  const trendUp = (ma5[n-1] != null && ma10[n-1] != null) ? ma5[n-1] >= ma10[n-1] : false;
+  const sStr = clamp(ret5*5 + ret20*1.2, 0, 42);
+  const sPer = clamp((upRatio-0.35)/0.4, 0, 1)*18 + (trendUp ? 7 : 0);
+  const sCap = clamp((volR-0.85)/0.9, 0, 1)*22;
+  const sBrd = breadth*14;
+  const score = Math.round(clamp(sStr + sPer + sCap + sBrd, 0, 100));
+  let phase = 'range', phaseTag = '震荡';
+  if(ret20 < -2 || breadth < 0.34){ phase = 'ebb'; phaseTag = '退潮'; }
+  else if(ret5 < -1 && volR > 1.15){ phase = 'diverge'; phaseTag = '分歧'; }
+  else if(ret5 > 4 && pos > 0.82){ phase = 'accel'; phaseTag = '加速'; }
+  else if(ret20 > 6 && breadth >= 0.5){ phase = 'ferment'; phaseTag = '主升'; }
+  else if(volR > 1.12 && ret5 > 1.2){ phase = 'ignite'; phaseTag = '启动'; }
+  return {
+    ret5:ret5, ret20:ret20, ret60:ret60, pos:pos, volR:volR,
+    breadth:breadth, upRatio:upRatio, trendUp:trendUp,
+    score:score, phase:phase, phaseTag:phaseTag,
+    sStr:sStr, sPer:sPer, sCap:sCap, sBrd:sBrd
+  };
+}
+
+/* 个股 K 线技术面得分：与题材强度做共振校验 */
+function stockTech(bars, tm){
+  const n = bars ? bars.length : 0;
+  if(n < 60) return null;
+  const c = bars.map(function(b){ return b.c; });
+  const v = bars.map(function(b){ return b.v; });
+  const ma5 = sma(c,5), ma10 = sma(c,10);
+  const hh20 = rollingMax(c,20);
+  const vma5 = sma(v,5), vma20 = sma(v,20);
+  const i = n-1;
+  if(ma10[i] == null || hh20[i] == null) return null;
+  const bull = c[i] >= ma5[i]*0.995 && ma5[i] >= ma10[i]*0.998;
+  const near = c[i] >= hh20[i]*0.955;
+  const volOk = vma5[i] ? v[i] >= vma5[i]*0.72 : true;
+  const ret5 = (i >= 5 && c[i-5]) ? (c[i]/c[i-5] - 1)*100 : 0;
+  const rel5 = ret5 - (tm ? tm.ret5 : 0);
+  const volR = vma20[i] ? v[i]/vma20[i] : 1;
+  let tech = 0;
+  tech += bull ? 24 : 0;
+  tech += near ? 20 : 0;
+  tech += volOk ? 12 : 0;
+  tech += clamp(rel5*3, -12, 16);
+  tech += clamp(ret5*1.6, -8, 16);
+  tech += clamp((volR - 1)*12, 0, 12);
+  tech = Math.round(clamp(tech, 0, 100));
+  return { tech:tech, bull:bull, near:near, volOk:volOk, ret5:ret5, rel5:rel5, volR:volR };
+}
+
+/* 单题材结论（人话，本地规则生成） */
+function themeVerdict(t){
+  const m = t.metrics;
+  const ph = {
+    ignite:'放量启动，资金开始介入',
+    accel:'加速上冲，位置已高，追高宜分批',
+    ferment:'主升发酵，趋势与宽度共振',
+    diverge:'放量分歧，冲高回落风险大',
+    ebb:'退潮回落，暂避',
+    range:'横盘震荡，等待放量'
+  }[m.phase] || '横盘震荡';
+  const seg = [];
+  seg.push('题材' + m.phaseTag + '：' + ph + '。');
+  seg.push('近5日 ' + (m.ret5>=0?'+':'') + f2(m.ret5) + '%、近20日 '
+    + (m.ret20>=0?'+':'') + f2(m.ret20) + '%，位置 ' + Math.round(m.pos*100)
+    + '%，量能 ' + f2(m.volR) + '×，宽度 ' + Math.round(m.breadth*100) + '%。');
+  let hasRes = false;
+  for(let i=0;i<(t.picks||[]).length;i++){ if(t.picks[i].resonant) hasRes = true; }
+  if(!hasRes) seg.push('题材与个股K线未形成强共振，暂不追。');
+  return seg.join('');
+}
+
+/* 全局机会结论 */
+function themeOverallMemo(list){
+  if(!list || !list.length) return '暂无足够数据完成题材机会挖掘。';
+  const strong = list.filter(function(t){
+    return t.metrics.score >= 52 &&
+      (t.metrics.phase === 'ignite' || t.metrics.phase === 'accel' || t.metrics.phase === 'ferment');
+  });
+  const ebb = list.filter(function(t){ return t.metrics.phase === 'ebb' || t.metrics.phase === 'diverge'; });
+  let cap = list[0];
+  for(let i=1;i<list.length;i++){ if(list[i].metrics.volR > cap.metrics.volR) cap = list[i]; }
+  const seg = [];
+  seg.push('本轮扫描 ' + list.length + ' 个题材：' + (strong.length
+    ? strong.slice(0,3).map(function(t){ return '「' + t.name + '」'; }).join('、') + ' 处于启动/加速/主升，是当前机会主线；'
+    : '暂无题材进入强共振阶段，整体以防守为主；'));
+  if(cap && cap.metrics.volR > 1.1){
+    seg.push('资金关注度最高的是「' + cap.name + '」（量能 ' + f2(cap.metrics.volR) + '×）。');
+  }
+  if(ebb.length){
+    seg.push('回避退潮/分歧题材：' + ebb.slice(0,3).map(function(t){ return '「' + t.name + '」'; }).join('、') + '。');
+  }
+  for(let i=0;i<list.length;i++){
+    if(list[i].best){
+      seg.push('优先级最高：' + maskSym(list[i].best.info.name || list[i].best.info.code)
+        + '（' + list[i].name + '）+「' + list[i].best.model.name + '」。');
+      break;
+    }
+  }
+  return seg.join('');
+}
+
+/* 扫描/复用全市场 K 线：优先复用一键生成留下的 S.scan，避免重复抓取 */
+async function ensureThemeBars(days, setStatus){
+  const cache = new Map();
+  const src = S.scan || [];
+  const need = [];
+  for(let i=0;i<CANDIDATES.length;i++){
+    const c = CANDIDATES[i];
+    let hit = null;
+    for(let k=0;k<src.length;k++){
+      if(src[k].code === c.code){ hit = src[k]; break; }
+    }
+    if(hit && hit.bars && hit.bars.length >= Math.min(days, 1000)*0.85){
+      cache.set(c.code, hit.bars);
+    }else{
+      need.push(c);
+    }
+  }
+  const batchSize = 5;
+  for(let i=0;i<need.length;i+=batchSize){
+    const batch = need.slice(i, i+batchSize);
+    const got = await Promise.all(batch.map(async function(c){
+      const info = normCode(c.code);
+      let bars = [];
+      try{ bars = await fetchDailySafe(info, days); }catch(e){ bars = []; }
+      if(bars && bars.length > days) bars = bars.slice(bars.length - days);
+      return { code:c.code, bars:bars };
+    }));
+    for(let j=0;j<got.length;j++){
+      if(got[j].bars && got[j].bars.length >= 120) cache.set(got[j].code, got[j].bars);
+    }
+    if(setStatus){
+      setStatus('抓取成分股 K 线 ' + Math.min(need.length, i+batch.length) + ' / ' + need.length + ' ...');
+    }
+    setProg(2 + Math.round(Math.min(1, (i+batchSize)/Math.max(1, need.length))*28));
+    await sleep(20);
+  }
+  return cache;
+}
+
+/* 主流程：扫描 → 合成题材 → 共振选股 → 批量策略回测 → 机会结论 */
+async function runThemeMine(){
+  if(S.themeBusy){ log('⚠ 题材挖掘正在进行中', 'wn'); return; }
+  if(S.busy){ log('⚠ 一键流程进行中，请稍后再试题材挖掘', 'wn'); return; }
+  S.themeBusy = true;
+  const runBtn = $('themeRun');
+  const body = $('themeBody');
+  if(runBtn) runBtn.disabled = true;
+  const setStatus = function(txt){
+    if(!body) return;
+    const st = body.querySelector('#tmStatus');
+    if(st) st.textContent = txt;
+  };
+  if(body){
+    body.innerHTML = '<div class="tm-status" id="tmStatus">准备扫描全市场 K 线...</div>';
+  }
+  const days = +($('daysSel') ? $('daysSel').value : 1000) || 1000;
+  try{
+    log('🎯 题材挖掘开始：扫描成分股 → 合成题材指数 → 题材×K线共振 → 批量策略回测', 'hi');
+    const cache = await ensureThemeBars(days, setStatus);
+    setStatus('合成题材指数并打分...');
+    setProg(34);
+
+    const list = [];
+    for(let i=0;i<THEMES.length;i++){
+      const th = THEMES[i];
+      const members = [];
+      for(let k=0;k<th.codes.length;k++){
+        const code = th.codes[k];
+        const bars = cache.get(code);
+        if(!bars || bars.length < 120) continue;
+        members.push({ code:code, name:(CAND_NAME[code] || code), bars:bars });
+      }
+      if(members.length < 3) continue;
+      const ix = buildThemeIndex(members);
+      const m = themeMetrics(ix);
+      if(!m) continue;
+      list.push({ id:th.id, name:th.name, members:members, index:ix, metrics:m,
+        picks:[], validated:[], best:null, nBT:0, nModels:0 });
+    }
+    list.sort(function(a,b){ return b.metrics.score - a.metrics.score; });
+
+    /* 题材 × K线共振：每题材取共振分最高的 2 只成分股 */
+    for(let i=0;i<list.length;i++){
+      const t = list[i];
+      const scored = [];
+      for(let k=0;k<t.members.length;k++){
+        const mb = t.members[k];
+        const tech = stockTech(mb.bars, t.metrics);
+        if(!tech) continue;
+        const res = Math.round(t.metrics.score*0.5 + tech.tech*0.5);
+        scored.push({ code:mb.code, name:mb.name, bars:mb.bars, tech:tech.tech,
+          techObj:tech, res:res, resonant:(t.metrics.score >= 50 && tech.tech >= 50) });
+      }
+      scored.sort(function(a,b){ return b.res - a.res; });
+      t.picks = scored.slice(0,2);
+    }
+    setStatus('批量生成验证策略并回测...');
+    setProg(42);
+
+    /* 批量回测：10 套模型 × 每题材共振承接股；同一 code+model 结果缓存复用 */
+    const btCache = new Map();
+    const themeResults = [];
+    for(let ti=0;ti<list.length;ti++){
+      const t = list[ti];
+      for(let pi=0;pi<t.picks.length;pi++){
+        const p = t.picks[pi];
+        const info = normCode(p.code);
+        const cut = screenCut(p.bars);
+        const itemInfo = { sym:(info ? info.sym : ''), code:p.code, name:p.name, bars:p.bars };
+        p.itemInfo = itemInfo;
+        for(let mi=0;mi<MODELS.length;mi++){
+          const model = MODELS[mi];
+          const key = p.code + '|' + model.id;
+          let r;
+          if(btCache.has(key)){
+            r = btCache.get(key);
+          }else{
+            r = null;
+            try{ r = runModelGrid(model, CFG, p.bars, { cut:cut }); }catch(e){ r = null; }
+            btCache.set(key, r);
+          }
+          if(!r || !r.n) continue;
+          const it = {
+            info:itemInfo, model:model, params:r.params, result:r, cut:cut,
+            themeId:t.id, theme:t.name, tech:p.tech, res:p.res
+          };
+          themeResults.push(it);
+        }
+      }
+      setStatus('回测题材 ' + (ti+1) + ' / ' + list.length + '：' + t.name + ' ...');
+      setProg(46 + Math.round((ti+1)/list.length*40));
+      await sleep(0);
+    }
+
+    /* 按题材聚合：每个模型取最优一次，得出题材最优策略与验证数量 */
+    for(let i=0;i<list.length;i++){
+      const t = list[i];
+      const byModel = new Map();
+      let nBT = 0;
+      for(let k=0;k<themeResults.length;k++){
+        const it = themeResults[k];
+        if(it.themeId !== t.id) continue;
+        nBT++;
+        const prev = byModel.get(it.model.id);
+        if(!prev || (it.result.score||0) > (prev.result.score||0)) byModel.set(it.model.id, it);
+      }
+      const arr = [];
+      byModel.forEach(function(v){ arr.push(v); });
+      arr.sort(function(a,b){ return (b.result.score||0) - (a.result.score||0); });
+      t.validated = arr;
+      t.nBT = nBT;
+      t.nModels = arr.length;
+      t.best = arr.length ? arr[0] : null;
+    }
+
+    S.themeRank = list;
+    S.themeResults = themeResults;
+
+    /* 把题材挖掘结果回流到主界面：股池 = 共振承接股，收益榜 = 跨题材策略横评 */
+    const seen = new Set();
+    const pool = [];
+    for(let i=0;i<list.length;i++){
+      for(let k=0;k<list[i].picks.length;k++){
+        const p = list[i].picks[k];
+        if(seen.has(p.code)) continue;
+        seen.add(p.code);
+        const cut = screenCut(p.bars);
+        pool.push({
+          sym:p.itemInfo.sym, code:p.code, name:p.name, bars:p.bars,
+          score:p.res, cut:cut, screenDay:p.bars[cut] ? p.bars[cut].day : ''
+        });
+      }
+    }
+    if(pool.length){ S.pool = pool; if(!S.scan || !S.scan.length) S.scan = pool.slice(); }
+    if(themeResults.length){
+      S.results = themeResults;
+      buildStratRank();
+    }
+    renderPool();
+    renderRank();
+    setProg(100);
+
+    renderThemeModal();
+
+    if(themeResults.length){
+      let top = null;
+      for(let i=0;i<list.length;i++){ if(list[i].best){ top = list[i].best; break; } }
+      if(top) applyResult(top);
+      log('题材挖掘完成：' + list.length + ' 个题材 · ' + themeResults.length + ' 组策略回测', 'ok');
+    }else{
+      log('题材挖掘完成，但未产生有效策略信号，可放宽数据天数重试', 'wn');
+    }
+  }catch(e){
+    const msg = (e && e.message) ? e.message : String(e);
+    log('✖ 题材挖掘失败：' + msg, 'er');
+    setStatus('挖掘失败：' + msg);
+    setProg(0);
+  }finally{
+    S.themeBusy = false;
+    if(runBtn) runBtn.disabled = false;
+  }
+}
+
+/* 题材机会榜渲染 */
+function renderThemeModal(){
+  const body = $('themeBody');
+  if(!body) return;
+  const list = S.themeRank || [];
+  const tagEl = $('themeTag');
+  if(tagEl) tagEl.textContent = list.length ? (list.length + ' 个题材') : '待扫描';
+  if(!list.length){
+    body.innerHTML = '<div class="tm-empty">全市场扫描 → 题材指数合成 → 题材 × K线共振 → 批量策略回测<br>点击下方「开始题材挖掘」</div>';
+    return;
+  }
+  let overall = themeOverallMemo(list);
+  if(S.stratRank && S.stratRank.length){
+    let g = null;
+    for(let i=0;i<S.stratRank.length;i++){ if(!S.stratRank[i].empty){ g = S.stratRank[i]; break; } }
+    if(g){
+      overall += ' 跨题材验证最稳策略：「' + g.model.name + '」平均收益 '
+        + (g.avgRet>=0?'+':'') + f2(g.avgRet) + '%，有效期命中 ' + Math.round(g.okRate*100) + '%。';
+    }
+  }
+  let h = '<div class="tm-status" id="tmStatus">扫描完成：' + list.length + ' 个题材 · '
+    + (S.themeResults || []).length + ' 组策略回测 · 点击「演练」用最优承接启动</div>';
+  h += '<div class="tm-overall"><b>AI 机会总览 · OPPORTUNITY</b>' + esc(overall) + '</div>';
+  for(let i=0;i<list.length;i++){
+    const t = list[i];
+    const m = t.metrics;
+    const phCls = (m.phase === 'ebb' || m.phase === 'diverge') ? 'bad'
+      : (m.phase === 'ignite' || m.phase === 'accel' || m.phase === 'ferment') ? 'hot' : 'mid';
+    h += '<div class="tm-card">';
+    h += '<div class="tm-head">'
+      + '<span class="tm-name">' + esc(t.name) + '</span>'
+      + '<span class="tm-phase ' + phCls + '">' + esc(m.phaseTag) + '</span>'
+      + '<span class="tm-poss">可能性<b>' + m.score + '</b></span>'
+      + '</div>';
+    h += '<div class="tm-bar"><i style="width:' + m.score + '%"></i></div>';
+    h += '<div class="tm-dims">'
+      + '<span>强度<b>' + (m.ret5>=0?'+':'') + f2(m.ret5) + '%</b></span>'
+      + '<span>持续<b>' + Math.round(m.upRatio*100) + '%</b></span>'
+      + '<span>资金<b>' + f2(m.volR) + '×</b></span>'
+      + '<span>宽度<b>' + Math.round(m.breadth*100) + '%</b></span>'
+      + '<span>位置<b>' + Math.round(m.pos*100) + '%</b></span>'
+      + '</div>';
+    h += '<div class="tm-concl">' + esc(themeVerdict(t)) + '</div>';
+    const b = t.best;
+    if(b){
+      const r = b.result;
+      const life = (r.life && r.life.n)
+        ? (Math.round(r.life.days) + ' 日' + (r.life.ok ? '' : '·失效'))
+        : '—';
+      h += '<div class="tm-best">'
+        + '<span class="tm-sym">' + esc(maskSym(b.info.name || b.info.code)) + '</span>'
+        + '<span class="tm-strat">' + esc(b.model.name) + ' · ' + esc(b.model.ptext(b.params)) + '</span>'
+        + '<span class="tm-res">共振 ' + b.res + '</span>'
+        + '<span class="tm-ret ' + (r.totalPct>=0?'up':'dn') + '">'
+        + (r.totalPct>=0?'+':'') + f2(r.totalPct) + '%</span>'
+        + '<span class="tm-life">有效期 ' + life + '</span>'
+        + '<button class="btn btn-cyan tm-play" data-ti="' + i + '" type="button">▶ 演练</button>'
+        + '</div>';
+      if(t.validated && t.validated.length > 1){
+        const s2 = t.validated[1];
+        h += '<div class="tm-dims"><span>已验证 ' + t.nModels + ' 套策略 · 次优「'
+          + esc(s2.model.name) + '」<b>' + (s2.result.totalPct>=0?'+':'') + f2(s2.result.totalPct)
+          + '%</b> / ' + (s2.result.life && s2.result.life.n ? Math.round(s2.result.life.days) : 0)
+          + ' 日</span></div>';
+      }
+    }else{
+      h += '<div class="tm-best tm-none">暂无共振承接 · 题材与个股K线未双向印证</div>';
+    }
+    h += '</div>';
+  }
+  body.innerHTML = h;
+}
+
+function openTheme(){
+  const mask = $('themeMask');
+  if(mask) mask.classList.add('on');
+  renderThemeModal();
+}
+
+function closeTheme(){
+  const mask = $('themeMask');
+  if(mask) mask.classList.remove('on');
+}
+
+/* ===== 专业量化弹窗：入口 / 自动展示一次 / 关闭 ===== */
+const PRO_SEEN_KEY = 'stq_pro_seen';
+
+/* 二维码按原比例展示，右侧专业软件图与其等高 */
+function syncProHeights(){
+  const qr = $('proQrCell'), pro = $('proProCell');
+  if(qr && pro && qr.offsetHeight > 0) pro.style.height = qr.offsetHeight + 'px';
+}
+
+function openPro(){
+  const mask = $('proMask');
+  if(mask) mask.classList.add('on');
+  syncProHeights();
+  try{ sessionStorage.setItem(PRO_SEEN_KEY, '1'); }catch(e){}
+}
+
+function closePro(){
+  const mask = $('proMask');
+  if(mask) mask.classList.remove('on');
+}
+
+function maybeShowPro(){
+  let seen = false;
+  try{ seen = sessionStorage.getItem(PRO_SEEN_KEY) === '1'; }catch(e){}
+  if(!seen) openPro();
+}
+
+/* 用题材最优承接演练 */
+function themePlay(ti){
+  const t = (S.themeRank || [])[ti];
+  if(!t || !t.best){ log('⚠ 该题材暂无有效承接策略', 'er'); return; }
+  closeTheme();
+  applyResult(t.best);
+}
+
+/* 把某一组「AI 生成策略 + 标的」应用到演练 */
+function applyResult(it){
+  if(!it) return false;
+  S.best = it;
+  const r = it.result;
+  S.meta = { sym:it.info.sym, code:it.info.code, name:it.info.name };
+  S.bars = it.info.bars;
+  buildGateMap(S.bars);
+  try{ S.ind = baseIndicators(S.bars); }catch(e){ S.ind = null; }
+  log('★ 演示策略：' + it.model.name + ' @ ' + maskSym(it.info.name || it.info.code), 'ok');
+  log('   参数：' + it.model.ptext(it.params), '');
+  log('   收益 ' + f2(r.totalPct) + '% · 胜率 ' + f2(r.winRate) + '% · 盈亏比 ' + f2(r.payoff)
+    + ' · ' + r.n + ' 笔 · 回撤 -' + f2(r.maxDDPct) + '%', '');
+  if(r.life){
+    log('   有效期 ' + Math.round(r.life.days) + ' 个交易日 · ' + r.life.reason, r.life.ok ? 'ok' : 'wn');
+  }
+  renderMetrics(r);
+  updateHd();
+  resetReplay();
+  doPlay();
+  renderRank();
+  renderPool();
+  return true;
+}
+
+/* 综合排序取最优策略 → 应用到演练（优先满足控制台里的胜率 / 赔率偏好） */
+function applyBest(){
+  if(!S.results.length){ S.best = null; return false; }
+  if(!S.stratRank || !S.stratRank.length) buildStratRank();
+  const list = S.stratRank;
+  const wm = PREF.winMin || 0, pm = PREF.payMin || 0;
+  const usePref = (wm > 0 || pm > 0);
+  let pick = null;
+  if(usePref){
+    for(let i=0;i<list.length;i++){
+      const g = list[i];
+      if(!g.best) continue;
+      if(wm > 0 && (g.avgWin || 0) < wm) continue;
+      if(pm > 0 && (g.avgPay || 0) < pm) continue;
+      pick = g; break;
+    }
+    if(pick){
+      log('已按偏好命中：' + pick.model.name + '（胜率 ' + f2(pick.avgWin) + '% · 赔率 ' + f2(pick.avgPay) + '）', 'ok');
+    }else{
+      log('⚠ 没有策略同时满足 胜率≥' + f2(wm) + '% · 赔率≥' + f2(pm) + '，回退到综合最优', 'wn');
+    }
+  }
+  if(!pick){
+    for(let i=0;i<list.length;i++){ if(list[i].best){ pick = list[i]; break; } }
+  }
+  if(!pick){ S.best = null; return false; }
+  return applyResult(pick.best);
+}
+
+function updateHd(){
+  const el = $('hdDate');
+  if(!el) return;
+  if(S.best && S.bars.length){
+    const a = S.bars[0].day, b = S.bars[S.bars.length-1].day;
+    el.textContent = a + ' → ' + b + ' · ' + S.bars.length + ' 日';
+  }else{
+    const d = new Date();
+    const mm = String(d.getMonth()+1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    el.textContent = d.getFullYear() + '-' + mm + '-' + dd + ' · 就绪';
+  }
+}
+
+async function runOneClick(){
+  if(S.busy) return;
+  const goBtn = $('goBtn');
+  S.busy = true;
+  doStop();
+  if(goBtn) goBtn.disabled = true;
+
+  const days = +($('daysSel') ? $('daysSel').value : 1000) || 1000;
+  const raw = $('codeInput') ? $('codeInput').value.trim() : '';
+
+  /* 读取控制台自定义偏好：胜率 / 赔率 / 止盈止损 / 备注 */
+  readPref();
+  CFG.tp = PREF.tp > 0 ? PREF.tp : 4;
+  CFG.sl = PREF.sl > 0 ? PREF.sl : 3;
+  if(PREF.winMin > 0 || PREF.payMin > 0){
+    log('自定义偏好：平均胜率 ≥ ' + f2(PREF.winMin) + '% · 赔率 ≥ ' + f2(PREF.payMin), 'hi');
+  }
+  if(PREF.tp > 0 || PREF.sl > 0){
+    log('自定义风控：止盈 ' + f2(CFG.tp) + '% · 止损 ' + f2(CFG.sl) + '%', 'hi');
+  }
+  if(PREF.note) log('自定义备注：' + PREF.note, 'hi');
+
+  S.pool = [];
+  S.results = [];
+  S.stratRank = [];
+  S.rankList = [];
+  S.best = null;
+  S.bars = [];
+  S.meta = null;
+  S.sim = null;
+  S.idx = 0;
+  S.scan = [];
+  S.ind = null;
+  S._dailyKey = '';
+  renderMetrics(null);
+  renderTrades([]);
+  renderPool();
+  renderRank();
+  renderSignals();
+  renderGate();
+  setProg(2);
+
+  try{
+    if(raw){
+      const info = normCode(raw);
+      if(!info) throw new Error('股票代码格式不正确（示例：600519 / sz000001）');
+      log('抓取 ' + maskSym(info.code) + ' 日线（' + days + ' 日）...', 'hi');
+      const bars = await fetchDailySafe(info, days);
+      if(!bars || bars.length < 60) throw new Error('日线数据不足（仅 ' + (bars ? bars.length : 0) + ' 根）');
+      const cut = screenCut(bars);
+      S.pool = [{
+        sym:info.sym, code:info.code, name:'', bars:bars,
+        cut:cut, score:activityScore(bars, cut),
+        screenDay:bars[cut] ? bars[cut].day : ''
+      }];
+      S.scan = S.pool.slice();
+      renderPool();
+      log('✔ 已获取 ' + bars.length + ' 根日线（' + bars[0].day + ' → ' + bars[bars.length-1].day + '）', 'ok');
+      log('筛选日 ' + (S.pool[0].screenDay || '—') + ' · 该日之后的数据才用于回测', 'hi');
+      setProg(30);
+    }else{
+      log('未指定代码 → 自动扫描活跃股池...', 'hi');
+      const pool = await buildPool(days);
+      if(!pool.length) throw new Error('自动建池失败，请手动输入股票代码');
+      S.pool = pool;
+      setProg(32);
+    }
+
+    await buildAll();
+    setProg(96);
+
+    if(!applyBest()) throw new Error('回测未产生有效策略，请换代码或天数重试');
+    setProg(100);
+    log('一键生成完成，开始自动演练', 'ok');
+  }catch(e){
+    const msg = (e && e.message) ? e.message : String(e);
+    log('✖ ' + msg, 'er');
+    setProg(0);
+  }finally{
+    S.busy = false;
+    if(goBtn) goBtn.disabled = false;
+  }
+}
+
+/* ================= ⑩ 演练循环 ================= */
+
+function resetReplay(){
+  if(!S.best) return;
+  doStop();
+  S.bars = S.best.info.bars;
+  buildGateMap(S.bars);
+  try{ S.ind = baseIndicators(S.bars); }catch(e){ S.ind = null; }
+  S.meta = { sym:S.best.info.sym, code:S.best.info.code, name:S.best.info.name };
+  const cut = (S.best.cut != null) ? S.best.cut
+    : (S.best.result && S.best.result.cut != null ? S.best.result.cut : 0);
+  S.idx = Math.max(0, cut);
+  S.last = S.bars.length - 1;
+  S.acc = 0;
+  S.lastTs = 0;
+  S.tradeCursor = 0;
+  S._dailyKey = '';
+  S._sigKey = '';
+  try{
+    S.sim = createSim(S.bars, S.best.model, S.best.params, CFG,
+      { startAt:cut, gateMap:makeGateMap(S.bars) });
+    S.sim.run();
+  }
+  catch(e){ S.sim = null; }
+  renderMetrics(S.best.result);
+  renderRevealedTrades();
+  renderPool();
+  renderRank();
+  renderSignals();
+  renderGate();
+  drawDailyChart();
+  updateKInfo();
+  updateHd();
+  setProg(100);
+  const sb = $('stopBtn');
+  if(sb) sb.disabled = false;
+  spawnDanmaku('演练开始 · ' + S.best.model.name, 'warn');
+  log('演练开始：' + maskSym(S.meta.name || S.meta.code) + ' · ' + S.best.model.name, 'hi');
+  flashFx('go');
+}
+
+function doPlay(){
+  if(!S.best || S.playing) return;
+  S.playing = true;
+  S.lastTs = 0;
+  S.acc = 0;
+  pulsePanel(true);
+  S.raf = setTimeout(function(){ playLoop(performance.now()); }, 40);
+  const sb = $('stopBtn');
+  if(sb) sb.disabled = false;
+}
+
+function doStop(){
+  S.playing = false;
+  if(S.raf){ clearTimeout(S.raf); S.raf = 0; }
+  S.lastTs = 0;
+  S.acc = 0;
+  pulsePanel(false);
+  const sb = $('stopBtn');
+  if(sb) sb.disabled = true;
+}
+
+/* 用 setTimeout 驱动（rAF 在后台标签页会被完全挂起，导致演练卡住不动） */
+function playLoop(ts){
+  if(!S.playing) return;
+  if(!S.lastTs) S.lastTs = ts;
+  const dt = Math.min(140, ts - S.lastTs);
+  S.lastTs = ts;
+  S.acc += dt * S.speed / 1000;
+  const n = Math.floor(S.acc);
+  if(n > 0){
+    S.acc -= n;
+    advance(n);
+  }
+  if(S.playing) S.raf = setTimeout(function(){ playLoop(performance.now()); }, 40);
+}
+
+function advance(n){
+  if(!S.best) return;
+  const trades = S.best.result.trades || [];
+  let moved = false;
+  while(n-- > 0 && S.idx < S.last){
+    S.idx++;
+    moved = true;
+    while(S.tradeCursor < trades.length && trades[S.tradeCursor].outI <= S.idx){
+      const t = trades[S.tradeCursor++];
+      const pos = t.ret >= 0;
+      const ar = Math.abs(t.ret);
+      const txt = (pos ? '✓ +' : '✗ ') + f2(t.ret) + '% · ' + t.why;
+      /* 分级：超神(≥12%) / 大额(≥6%) / 亏损加重 */
+      let tier = '';
+      if(pos && ar >= 12) tier = 'mega';
+      else if(pos && ar >= 6) tier = 'gold big';
+      else if(ar >= 8) tier = 'big';
+      spawnDanmaku(txt, pos ? '' : 'loss', tier);
+      flashFx(pos ? (ar >= 12 ? 'mega' : 'win') : 'loss');
+    }
+  }
+  if(!moved) return;
+  drawDailyChart();
+  updateKInfo();
+  renderRevealedTrades();
+  renderSignals();
+  renderGate();
+  if(S.idx >= S.last){
+    doStop();
+    spawnDanmaku('演练完成 · ' + trades.length + ' 笔', 'warn');
+    flashFx('mega');
+    log('演练完成（' + trades.length + ' 笔交易）', 'ok');
+  }
+}
+
+/* ================= ⑪ 初始化 / 事件绑定 ================= */
+
+function initAll(){
+  if(!initChart()){
+    setTimeout(initChart, 120);
+  }
+
+  const goBtn = $('goBtn');
+  const stopBtn = $('stopBtn');
+  if(goBtn) goBtn.addEventListener('click', runOneClick);
+  if(stopBtn) stopBtn.addEventListener('click', doStop);
+
+  const input = $('codeInput');
+  if(input){
+    input.addEventListener('keydown', function(e){
+      if(e.key === 'Enter') runOneClick();
+    });
+  }
+
+  /* 题材挖掘：入口 / 开始 / 关闭 / 遮罩 / 演练 */
+  const themeBtn = $('themeBtn');
+  if(themeBtn) themeBtn.addEventListener('click', openTheme);
+
+  const themeRunBtn = $('themeRun');
+  if(themeRunBtn) themeRunBtn.addEventListener('click', runThemeMine);
+
+  const themeCloseBtn = $('themeClose');
+  if(themeCloseBtn) themeCloseBtn.addEventListener('click', closeTheme);
+
+  const themeMaskEl = $('themeMask');
+  if(themeMaskEl){
+    themeMaskEl.addEventListener('click', function(e){
+      if(e.target === themeMaskEl) closeTheme();
+    });
+  }
+
+  /* 专业量化弹窗：头部入口 / 按钮 / 遮罩 */
+  const proBtn = $('proBtn');
+  if(proBtn) proBtn.addEventListener('click', openPro);
+
+  const proOkBtn = $('proOk');
+  if(proOkBtn) proOkBtn.addEventListener('click', closePro);
+
+  const proCloseBtn = $('proClose');
+  if(proCloseBtn) proCloseBtn.addEventListener('click', closePro);
+
+  const proMaskEl = $('proMask');
+  if(proMaskEl){
+    proMaskEl.addEventListener('click', function(e){
+      if(e.target === proMaskEl) closePro();
+    });
+  }
+
+  const proQrImg = document.querySelector('#proQrCell img');
+  if(proQrImg) proQrImg.addEventListener('load', syncProHeights);
+
+  const themeBodyEl = $('themeBody');
+  if(themeBodyEl){
+    themeBodyEl.addEventListener('click', function(e){
+      const btn = e.target && e.target.closest ? e.target.closest('.tm-play') : null;
+      if(!btn) return;
+      const ti = parseInt(btn.getAttribute('data-ti'), 10);
+      if(isFinite(ti)) themePlay(ti);
+    });
+  }
+
+  /* 策略收益榜：点击任意一行 → 打开策略详情弹窗 */
+  const rankBox = $('rankList');
+  if(rankBox){
+    rankBox.addEventListener('click', function(e){
+      const row = e.target && e.target.closest ? e.target.closest('.rank-row') : null;
+      if(!row) return;
+      const i = parseInt(row.getAttribute('data-i'), 10);
+      if(!isFinite(i)) return;
+      openStrat(i);
+    });
+  }
+
+  /* 策略详情弹窗：点击遮罩关闭 */
+  const stratMaskEl = $('stratMask');
+  if(stratMaskEl){
+    stratMaskEl.addEventListener('click', function(e){
+      if(e.target === stratMaskEl) closeStrat();
+    });
+  }
+
+  window.addEventListener('resize', function(){
+    if(chart) chart.resize();
+  });
+
+  /* 自定义参数：打开 / 关闭 / 换模型 / 换标的 / 按此参数演练 */
+  const tuneBtn = $('tuneBtn');
+  if(tuneBtn) tuneBtn.addEventListener('click', function(){ openTune(); });
+
+  const tuneCloseBtn = $('tuneClose');
+  if(tuneCloseBtn) tuneCloseBtn.addEventListener('click', closeTune);
+
+  const tuneRunBtn = $('tuneRun');
+  if(tuneRunBtn) tuneRunBtn.addEventListener('click', runTune);
+
+  const tuneMaskEl = $('tuneMask');
+  if(tuneMaskEl){
+    tuneMaskEl.addEventListener('click', function(e){
+      if(e.target === tuneMaskEl) closeTune();
+    });
+  }
+
+  const tuneModelSel = $('tuneModel');
+  if(tuneModelSel){
+    tuneModelSel.addEventListener('change', function(){
+      buildTuneParams(tuneModelSel.value, null);
+      previewTune(true);
+    });
+  }
+
+  const tuneSymSel = $('tuneSym');
+  if(tuneSymSel){
+    tuneSymSel.addEventListener('change', function(){ previewTune(true); });
+  }
+
+  const tuneAiBtn = $('tuneAi');
+  if(tuneAiBtn) tuneAiBtn.addEventListener('click', onTuneAi);
+
+  const tuneDescEl = $('tuneDesc');
+  if(tuneDescEl){
+    tuneDescEl.addEventListener('keydown', function(e){
+      if(e.key === 'Enter' && !e.shiftKey){
+        e.preventDefault();
+        onTuneAi();
+      }
+    });
+  }
+
+  document.addEventListener('keydown', function(e){
+    if(e.key !== 'Escape') return;
+    const pm = $('proMask');
+    if(pm && pm.classList.contains('on')){ closePro(); return; }
+    const sm = $('stratMask');
+    if(sm && sm.classList.contains('on')){ closeStrat(); return; }
+    const tm = $('themeMask');
+    if(tm && tm.classList.contains('on')){ closeTheme(); return; }
+    const m = $('tuneMask');
+    if(m && m.classList.contains('on')) closeTune();
+  });
+
+  S.speed = 20;
+  renderMetrics(null);
+  renderTrades([]);
+  renderPool();
+  renderRank();
+  renderSignals();
+  renderGate();
+  updateHd();
+  setProg(0);
+  log('引擎就绪 · 数据源 新浪 / 腾讯 · 周期 日线', 'ok');
+  log('点击「一键生成并演练」：抓取 → 建池 → 10 套策略回测 → 自动演练', 'hi');
+  /* 每次会话首次进入：展示专业量化弹窗（头部「📈 专业量化」可随时再开） */
+  setTimeout(maybeShowPro, 1200);
+}
+
+</script>
+</body>
+</html>

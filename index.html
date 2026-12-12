@@ -383,6 +383,19 @@ header::after{
 .pref-note:focus{border-color:rgba(var(--cyan-rgb),.5);box-shadow:0 0 12px rgba(var(--cyan-rgb),.16)}
 .pref-note::placeholder{color:var(--dim)}
 .pref-hint{font-size:9px;line-height:1.6;color:var(--dim);border-left:2px solid rgba(var(--gold-rgb),.5);padding-left:7px}
+/* DeepSeek Key（用户自备，仅存本机） */
+.ai-key{display:flex;gap:6px;align-items:center}
+.ai-key input{flex:1;min-width:0;height:30px!important}
+.ai-key .kbtn{
+  flex:none;height:30px;padding:0 10px;border-radius:7px;cursor:pointer;
+  font-size:10px;letter-spacing:.5px;font-family:var(--fontB);
+  color:var(--cyan);border:1px solid rgba(var(--cyan-rgb),.3);
+  background:rgba(var(--cyan-rgb),.07);transition:.2s;
+}
+.ai-key .kbtn:hover{background:rgba(var(--cyan-rgb),.16);box-shadow:0 0 10px rgba(var(--cyan-rgb),.22)}
+.ai-key .kbtn.ghost{color:var(--dim);border-color:rgba(255,255,255,.12);background:rgba(255,255,255,.03)}
+.ai-key-state{font-size:9px;line-height:1.5;color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ai-key-state.ok{color:var(--green)}
 .btn-main{height:44px;font-size:13px;letter-spacing:2px;border-radius:10px;font-weight:700}
 .prog{height:3px;border-radius:3px;background:rgba(255,255,255,.07);overflow:hidden}
 /* 宽屏下控制台双列排布，整块塞进一屏 */
@@ -567,6 +580,8 @@ header::after{
   transition:.22s;
 }
 .hd-link:hover{background:rgba(var(--cyan-rgb),.16);box-shadow:0 0 14px rgba(var(--cyan-rgb),.3)}
+.hd-link.ok{color:var(--green);border-color:rgba(var(--green-rgb),.42);background:rgba(var(--green-rgb),.08)}
+.hd-link.ok:hover{background:rgba(var(--green-rgb),.16);box-shadow:0 0 14px rgba(var(--green-rgb),.28)}
 #proMask{
   position:fixed;inset:0;z-index:860;display:none;
   align-items:center;justify-content:center;
@@ -614,6 +629,29 @@ header::after{
 .pro-risk{font-size:9px;line-height:1.7;color:var(--dim);text-align:center}
 .pro-acts{display:flex;gap:8px}
 .pro-acts .btn{flex:1;height:36px;font-size:12px;letter-spacing:1.2px}
+
+/* ===== DeepSeek API Key 弹窗 ===== */
+#keyMask{
+  position:fixed;inset:0;z-index:870;display:none;
+  align-items:center;justify-content:center;
+  background:rgba(2,5,14,.76);backdrop-filter:blur(9px);
+}
+#keyMask.on{display:flex}
+#keyBox{width:min(440px,calc(100vw - 28px));max-height:calc(100vh - 36px);animation:tuneIn .16s ease-out}
+.key-body{display:flex;flex-direction:column;gap:10px;padding:12px 14px 14px;overflow-y:auto}
+.key-tip{
+  display:flex;flex-direction:column;gap:5px;padding:9px 12px;border-radius:10px;
+  background:linear-gradient(135deg,rgba(var(--cyan-rgb),.1),rgba(var(--gold-rgb),.06));
+  border:1px solid rgba(var(--cyan-rgb),.24);
+}
+.key-tip b{font-family:var(--fontH);font-size:11px;letter-spacing:.6px;color:var(--cyan)}
+.key-tip span{font-size:10px;line-height:1.75;color:var(--text2)}
+.key-tip span b{font-family:inherit;font-size:inherit;letter-spacing:0;color:var(--gold)}
+.key-link-row{display:flex;align-items:center;gap:6px;font-size:10px;color:var(--dim)}
+.key-link-row a{color:var(--cyan);text-decoration:none}
+.key-link-row a:hover{text-decoration:underline}
+.key-acts{display:flex;gap:8px}
+.key-acts .btn{flex:1;height:36px;font-size:12px;letter-spacing:1.2px}
 
 /* ===== 弹窗（调参 / 策略详情） ===== */
 #tuneMask,#stratMask,#themeMask{
@@ -1206,6 +1244,7 @@ body::after{
     <span class="hd-meta hd-opt">活跃池 <b id="hdPool">—</b></span>
     <span class="hd-meta hd-opt">策略组 <b id="hdStrat">—</b></span>
     <span class="hd-link" id="proBtn" title="专业量化交流">📈 专业量化</span>
+    <span class="hd-link" id="keyBtn" title="设置你自己的 DeepSeek API Key">🔑 API</span>
     <span class="hd-meta" id="hdDate">—</span>
   </header>
 
@@ -1413,6 +1452,38 @@ body::after{
   </div>
 </div>
 
+<!-- ===== DeepSeek API Key 弹窗（用户自备，仅存本机） ===== -->
+<div id="keyMask">
+  <div id="keyBox" class="panel">
+    <div class="ph">
+      <span class="dot gold"></span>DeepSeek API Key · 用你自己的
+      <span class="tag">本机保存</span>
+    </div>
+    <div class="key-body">
+      <div class="key-tip">
+        <b>为什么填你自己的 Key？</b>
+        <span>本站开源、无内置密钥，AI 生成策略由你在浏览器里直连 DeepSeek。Key 只写在 <b>本机 localStorage</b>，不会上传到任何服务器、不会进仓库；不填则使用内置 10 套策略库。</span>
+      </div>
+      <div class="field">
+        <label>DeepSeek API Key</label>
+        <div class="ai-key">
+          <input id="dsKey" type="password" placeholder="sk-... （留空 = 内置策略库）" autocomplete="off" spellcheck="false">
+          <button class="kbtn" id="dsKeySave" type="button">保存</button>
+          <button class="kbtn ghost" id="dsKeyClear" type="button">清除</button>
+        </div>
+        <div class="ai-key-state" id="dsKeyState">未设置 · 使用内置 10 套策略库</div>
+      </div>
+      <div class="key-link-row">
+        <span>还没有 Key？</span>
+        <a href="https://platform.deepseek.com/api_keys" target="_blank" rel="noopener">去 DeepSeek 平台申请 →</a>
+      </div>
+      <div class="key-acts">
+        <button class="btn btn-cyan" id="keyOk" type="button">完成</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script>
 'use strict';
 
@@ -1449,6 +1520,7 @@ const S = {
   rankList:[],    /* 兼容旧字段：等于 stratRank */
   stratRank:[],   /* 10 套策略横评聚合结果（按可靠性降序），每项含有效期 */
   best:null,      /* 全局最优 {info,model,params,result,life} */
+  ai:null,        /* DeepSeek 生成的策略参数 {view,plan,n}；null = 内置策略库 */
   bars:[],        /* 当前演练票日线 */
   ind:null,       /* 当前演练票指标缓存 */
   meta:null,
@@ -1492,6 +1564,179 @@ function readPref(){
   PREF.sl = s ? Math.max(0, parseFloat(s.value) || 0) : 0;
   PREF.note = n ? n.value.trim() : '';
   return PREF;
+}
+
+/* ===== DeepSeek：用户自备 API Key（只存本机 localStorage，绝不写进代码/仓库） ===== */
+const DS_KEY_LS = 'stq_ds_key';
+const DS_API = 'https://api.deepseek.com/chat/completions';
+const DS_MODEL = 'deepseek-chat';
+
+function dsKey(){
+  try{ return (localStorage.getItem(DS_KEY_LS) || '').trim(); }catch(e){ return ''; }
+}
+function dsKeyValid(k){ return /^sk-[A-Za-z0-9_\-]{16,}$/.test(k || ''); }
+
+function setDsKeyState(){
+  const el = $('dsKeyState'), inp = $('dsKey');
+  const k = dsKey();
+  if(el){
+    if(k){
+      el.textContent = '已设置（' + k.slice(0,5) + '…' + k.slice(-4) + '）· 一键生成将先用 AI 出策略参数';
+      el.className = 'ai-key-state ok';
+    }else{
+      el.textContent = '未设置 · 使用内置 10 套策略库（Key 仅存本机，不上传）';
+      el.className = 'ai-key-state';
+    }
+  }
+  if(inp) inp.placeholder = k ? '已保存，粘贴新 Key 可覆盖' : 'sk-... （留空 = 内置策略库）';
+  const hb = $('keyBtn');
+  if(hb){
+    hb.classList.toggle('ok', !!k);
+    hb.textContent = k ? '🔑 API ✓' : '🔑 API';
+    hb.title = k ? '已设置你的 DeepSeek Key（仅存本机）· 点击修改' : '设置你自己的 DeepSeek API Key';
+  }
+}
+
+function saveDsKey(){
+  const inp = $('dsKey');
+  const v = inp ? inp.value.trim() : '';
+  if(!v){ log('⚠ 请先粘贴 DeepSeek API Key（sk- 开头）', 'wn'); return; }
+  if(!dsKeyValid(v)){ log('⚠ Key 格式不对：应以 sk- 开头且长度 ≥ 20', 'er'); return; }
+  try{ localStorage.setItem(DS_KEY_LS, v); }
+  catch(e){ log('⚠ 浏览器禁用了本地存储，Key 无法保存（可换普通窗口再试）', 'er'); return; }
+  if(inp) inp.value = '';
+  setDsKeyState();
+  log('✔ 已保存你的 DeepSeek Key（仅本机）· 下次一键生成由 AI 给出策略参数', 'ok');
+}
+
+function clearDsKey(){
+  try{ localStorage.removeItem(DS_KEY_LS); }catch(e){}
+  const inp = $('dsKey');
+  if(inp) inp.value = '';
+  setDsKeyState();
+  log('已清除本机 DeepSeek Key，回退内置策略库', 'hi');
+}
+
+/* 把活跃股池压成一段脱敏盘面摘要，供 AI 参考（不发原始数据、不发代码） */
+function aiPoolBrief(pool){
+  const rows = [];
+  const n = Math.min(pool.length, 12);
+  for(let i=0;i<n;i++){
+    const it = pool[i], B = it.bars || [];
+    if(B.length < 30) continue;
+    const c = B.map(function(b){ return b.c; });
+    const v = B.map(function(b){ return b.v; });
+    const ma5 = sma(c, 5), ma20 = sma(c, 20), rsi14 = rsi(c, 14), vma20 = sma(v, 20);
+    const L = B.length - 1, last = B[L];
+    const i5 = L - 5, i20 = L - 20;
+    const chg5 = i5 >= 0 && B[i5].c ? (last.c/B[i5].c - 1)*100 : 0;
+    const chg20 = i20 >= 0 && B[i20].c ? (last.c/B[i20].c - 1)*100 : 0;
+    const vr = vma20[L] ? last.v/vma20[L] : 0;
+    let hh20 = 0;
+    for(let k=Math.max(0, L-19); k<=L; k++) hh20 = Math.max(hh20, B[k].h || 0);
+    const rv = rsi14[L] == null ? 50 : rsi14[L];
+    rows.push(maskSym(it.name || it.code)
+      + ' 近5日' + f2(chg5) + '% 近20日' + f2(chg20)
+      + '% 量比' + f2(vr)
+      + ' RSI14 ' + f2(rv)
+      + ' 距20日高' + f2(hh20 ? (last.c/hh20 - 1)*100 : 0) + '%'
+      + ' 均线多头' + ((ma5[L] != null && ma20[L] != null && ma5[L] > ma20[L]) ? '是' : '否'));
+  }
+  return rows.join('\n');
+}
+
+function aiPrompt(pool, days){
+  const models = [];
+  for(let i=0;i<MODELS.length;i++){
+    const m = MODELS[i];
+    models.push({ id:m.id, name:m.name, cat:m.cat, desc:m.desc, space:m.space });
+  }
+  const parts = [];
+  parts.push('你是A股短线量化研究员。下面给出活跃股池的盘面统计（已脱敏）与引擎内置的策略模板及可选参数。');
+  parts.push('任务：为每套策略从给定取值中选定一个参数组合，并结合当前盘面写 20-80 字中文研判（适用理由 + 风险），再给一句整体市场判断。');
+  parts.push('输出要求：只输出 JSON，不要代码块、不要解释。结构：{"view":"...","strategies":[{"id":"模板id","params":{"参数名":取值},"memo":"..."}]}。10 套策略必须全覆盖，id 必须来自模板列表。');
+  if(PREF.note) parts.push('用户偏好备注：' + PREF.note);
+  parts.push('回测窗口约 ' + days + ' 个交易日（约 4 年）。');
+  parts.push('活跃股池：\n' + (aiPoolBrief(pool) || '（暂无）'));
+  parts.push('策略模板：' + JSON.stringify(models));
+  return parts.join('\n');
+}
+
+function parseAiJson(txt){
+  let s = String(txt || '').trim();
+  s = s.replace(/^```(?:json)?/i, '').replace(/```\s*$/,'').trim();
+  const a = s.indexOf('{'), b = s.lastIndexOf('}');
+  if(a >= 0 && b > a) s = s.slice(a, b+1);
+  try{ return JSON.parse(s); }catch(e){ return null; }
+}
+
+/* 参数吸附到模板允许的取值，避免 AI 编出不存在的参数 */
+function snapParam(space, k, v){
+  const arr = space[k];
+  if(!arr || !arr.length) return undefined;
+  let best = arr[0], bd = Infinity;
+  for(let i=0;i<arr.length;i++){
+    const d = Math.abs(arr[i] - v);
+    if(d < bd){ bd = d; best = arr[i]; }
+  }
+  return best;
+}
+
+function normalizeAiPlan(obj){
+  if(!obj || !Array.isArray(obj.strategies)) return null;
+  const lib = {};
+  for(let i=0;i<MODELS.length;i++) lib[MODELS[i].id] = MODELS[i];
+  const plan = {};
+  let cnt = 0;
+  for(let i=0;i<obj.strategies.length;i++){
+    const s = obj.strategies[i];
+    if(!s || !s.id || !lib[s.id]) continue;
+    const m = lib[s.id], src = s.params || {}, params = {};
+    for(const k in m.space){
+      const v = parseFloat(src[k]);
+      params[k] = snapParam(m.space, k, isFinite(v) ? v : m.space[k][0]);
+    }
+    plan[m.id] = { params: params, memo: s.memo ? String(s.memo).slice(0, 160) : '' };
+    cnt++;
+  }
+  if(!cnt) return null;
+  return { view: obj.view ? String(obj.view).slice(0, 200) : '', plan: plan, n: cnt };
+}
+
+async function aiGeneratePlan(pool, days){
+  const key = dsKey();
+  if(!key) return null;
+  const hasAbort = (typeof AbortController !== 'undefined');
+  const ctrl = hasAbort ? new AbortController() : null;
+  const timer = hasAbort ? setTimeout(function(){ ctrl.abort(); }, 45000) : 0;
+  let resp;
+  try{
+    resp = await fetch(DS_API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + key },
+      body: JSON.stringify({
+        model: DS_MODEL,
+        temperature: 0.6,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: '你是严谨的A股短线量化研究员，只输出 JSON。' },
+          { role: 'user', content: aiPrompt(pool, days) }
+        ]
+      }),
+      signal: ctrl ? ctrl.signal : undefined
+    });
+  }finally{
+    if(timer) clearTimeout(timer);
+  }
+  if(!resp.ok){
+    let t = '';
+    try{ t = await resp.text(); }catch(e){}
+    throw new Error('DeepSeek HTTP ' + resp.status + (t ? '：' + t.slice(0, 100) : ''));
+  }
+  const data = await resp.json();
+  const txt = (data && data.choices && data.choices[0] && data.choices[0].message)
+    ? data.choices[0].message.content : '';
+  return normalizeAiPlan(parseAiJson(txt));
 }
 
 function log(msg, cls){
@@ -2213,7 +2458,8 @@ function runModelGrid(model, cfg, barsArg, opts){
   if(!B || B.length < 80) return null;
   const cut = Math.max(0, Math.min(B.length - 30, opts.cut == null ? screenCut(B) : opts.cut));
   const gmap = makeGateMap(B);
-  const combos = cartesian(model.space);
+  /* opts.params：AI 指定的参数组合 → 只回测这一组；否则走网格寻优 */
+  const combos = (opts.params && Object.keys(opts.params).length) ? [opts.params] : cartesian(model.space);
   const postLen = B.length - cut;
   const trainEnd = postLen >= 150 ? cut + Math.floor(postLen * 0.6) : B.length;
 
@@ -2946,6 +3192,9 @@ function genGroupMemo(g){
   const seg = [];
   seg.push('【' + m.name + ' · ' + (m.cat || '量化') + '】' + (m.desc || '') + '。');
   if(PREF.note) seg.push('自定义备注：' + PREF.note + '。');
+  if(S.ai && S.ai.plan && S.ai.plan[m.id] && S.ai.plan[m.id].memo){
+    seg.push('AI 研判：' + S.ai.plan[m.id].memo);
+  }
   if(g.empty || !g.best){
     seg.push('当前活跃股池内没有触发任何信号，可放宽参数或扩大股池后再试。');
     return seg.join('');
@@ -3766,7 +4015,8 @@ async function buildAll(){
   S.rankList = [];
   const total = Math.max(1, pool.length * MODELS.length);
   let done = 0;
-  log('AI 策略横评：' + MODELS.length + ' 套策略 × ' + pool.length + ' 只活跃股 · 全部在筛选日之后回测', 'hi');
+  log((S.ai ? 'AI 策略横评（DeepSeek 参数）' : '内置策略横评')
+    + '：' + MODELS.length + ' 套策略 × ' + pool.length + ' 只活跃股 · 全部在筛选日之后回测', 'hi');
   for(let pi=0; pi<pool.length; pi++){
     const item = pool[pi];
     if(item.cut == null){
@@ -3778,10 +4028,17 @@ async function buildAll(){
     let ok = 0;
     for(let mi=0; mi<MODELS.length; mi++){
       const model = MODELS[mi];
+      const ap = (S.ai && S.ai.plan) ? S.ai.plan[model.id] : null;
       let r = null;
-      try{ r = runModelGrid(model, CFG, item.bars, { cut: item.cut }); }catch(e){ r = null; }
+      try{ r = runModelGrid(model, CFG, item.bars, { cut: item.cut, params: ap ? ap.params : null }); }catch(e){ r = null; }
+      /* AI 参数在这只票上没成交 → 回退网格寻优，保证横评仍是 10 套 */
+      if((!r || r.n < 1) && ap){
+        try{ r = runModelGrid(model, CFG, item.bars, { cut: item.cut }); }catch(e2){ r = null; }
+        if(r) r.aiMemo = 'AI 参数在该股无成交，已回退网格寻优。';
+      }
       if(r && r.n >= 1){
         r._info = item;
+        if(ap && ap.memo && !r.aiMemo) r.aiMemo = ap.memo;
         S.results.push({ info:item, model:model, params:r.params, result:r, cut:item.cut });
         ok++;
       }
@@ -4317,6 +4574,19 @@ function maybeShowPro(){
   if(!seen) openPro();
 }
 
+/* DeepSeek Key 弹窗 */
+function openKey(){
+  const mask = $('keyMask');
+  if(mask) mask.classList.add('on');
+  setDsKeyState();
+  const inp = $('dsKey');
+  if(inp) setTimeout(function(){ try{ inp.focus(); }catch(e){} }, 60);
+}
+function closeKey(){
+  const mask = $('keyMask');
+  if(mask) mask.classList.remove('on');
+}
+
 /* 用题材最优承接演练 */
 function themePlay(ti){
   const t = (S.themeRank || [])[ti];
@@ -4420,6 +4690,7 @@ async function runOneClick(){
   S.stratRank = [];
   S.rankList = [];
   S.best = null;
+  S.ai = null;
   S.bars = [];
   S.meta = null;
   S.sim = null;
@@ -4459,6 +4730,28 @@ async function runOneClick(){
       if(!pool.length) throw new Error('自动建池失败，请手动输入股票代码');
       S.pool = pool;
       setProg(32);
+    }
+
+    /* AI 生成策略参数：只有填了用户自己的 Key 才联网；失败自动回退内置网格 */
+    if(dsKey()){
+      log('调用 DeepSeek 生成策略参数（用你的 Key，只发脱敏盘面统计）...', 'hi');
+      try{
+        const ai = await aiGeneratePlan(S.pool, days);
+        if(ai){
+          S.ai = ai;
+          log('✔ AI 已给出 ' + ai.n + ' 套策略参数' + (ai.view ? ' · 市场判断：' + ai.view : ''), 'ok');
+        }else{
+          log('⚠ AI 返回内容无法解析，回退内置参数网格', 'wn');
+        }
+      }catch(err){
+        const em = (err && err.name === 'AbortError') ? '请求超时（45s）'
+          : ((err && err.message) ? err.message : String(err));
+        log('⚠ DeepSeek 调用失败：' + em, 'wn');
+        log('   已回退内置策略库；检查 Key 是否有效 / 网络是否可访问 api.deepseek.com', 'wn');
+        S.ai = null;
+      }
+    }else{
+      log('未设置 DeepSeek Key → 使用内置 10 套策略库（点右上角 🔑 API 填你自己的 Key）', '');
     }
 
     await buildAll();
@@ -4645,6 +4938,33 @@ function initAll(){
   const proQrImg = document.querySelector('#proQrCell img');
   if(proQrImg) proQrImg.addEventListener('load', syncProHeights);
 
+  /* DeepSeek Key 弹窗：头部入口 / 按钮 / 遮罩 */
+  const keyBtn = $('keyBtn');
+  if(keyBtn) keyBtn.addEventListener('click', openKey);
+
+  const keyOkBtn = $('keyOk');
+  if(keyOkBtn) keyOkBtn.addEventListener('click', closeKey);
+
+  const keyMaskEl = $('keyMask');
+  if(keyMaskEl){
+    keyMaskEl.addEventListener('click', function(e){
+      if(e.target === keyMaskEl) closeKey();
+    });
+  }
+
+  /* DeepSeek Key：保存 / 清除 / 回车保存，并在启动时回显本机状态 */
+  const dsSaveBtn = $('dsKeySave');
+  if(dsSaveBtn) dsSaveBtn.addEventListener('click', saveDsKey);
+  const dsClearBtn = $('dsKeyClear');
+  if(dsClearBtn) dsClearBtn.addEventListener('click', clearDsKey);
+  const dsInput = $('dsKey');
+  if(dsInput){
+    dsInput.addEventListener('keydown', function(e){
+      if(e.key === 'Enter'){ e.preventDefault(); saveDsKey(); }
+    });
+  }
+  setDsKeyState();
+
   const themeBodyEl = $('themeBody');
   if(themeBodyEl){
     themeBodyEl.addEventListener('click', function(e){
@@ -4724,6 +5044,8 @@ function initAll(){
 
   document.addEventListener('keydown', function(e){
     if(e.key !== 'Escape') return;
+    const km = $('keyMask');
+    if(km && km.classList.contains('on')){ closeKey(); return; }
     const pm = $('proMask');
     if(pm && pm.classList.contains('on')){ closePro(); return; }
     const sm = $('stratMask');
